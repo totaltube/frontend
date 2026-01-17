@@ -51,6 +51,7 @@ api_secret = "secret" # Secret key for Minion API
 api_timeout = "5s" # API request timeout
 debug = false # Enable debug mode
 canonical_no_pagination = false # If true, canonical/alternate urls are without pagination
+frame_ancestors = ["*"] # Default frame ancestors for CSP (affects video embed page)
 
 [frontend]
 sites_path = "sites" # Path to sites directory
@@ -458,18 +459,24 @@ api_secret = "" # if set, it will override minion api secret in global config
 languages_available = ["en", "ru"] # if set, it will override languages available for site limiting them to the list.
 languages_available_in_sitemap = ["en", "ru"] # if set, it will override languages available for sitemap.xml limiting them to the list. If not set, languages available for sitemap.xml will be the same as languages available for site.
 canonical_no_pagination = true # if omitted, inherits from global [general].canonical_no_pagination
+frame_ancestors = ["*"] # frame ancestors for CSP (affects video embed page). If omitted, inherits from global [general].frame_ancestors
 ```
 
 Language-specific domains for alternates and sitemap:
 ```toml
 [language_domains]
 en = "example.com"           # host only, without scheme
-ru = "ru.example.com"        # will be used in alternates and sitemap alternates
-tr = "tr.example.com"
+ru = "ru-example.com"        # regular additional domain for selected language/languages
+tr = "tr.example.com:dedicated" # DEDICATED domain.
 ```
 Notes:
-- Values should be hostnames (no scheme). Some internal places tolerate schemes, but to avoid mismatches use hosts only.
-- Used by `alternate_url(lang)`, `{% alternates %}` and `{% sitemap_alternates %}` to build absolute URLs.
+- **Dedicated Domains (`:dedicated`)**:
+    - When you add `:dedicated` suffix (e.g. `tr = "tr.example.com:dedicated"`), the system treats this domain as a completely separate site root for this language.
+    - Content for this language will be served at the root `/` (e.g. `tr.example.com/video/1`) instead of `/tr/video/1`.
+    - Canonical URLs and Sitemap links will be strictly absolute (`https://tr.example.com/...`) for this language.
+    - The Sitemap Index (`/sitemap.xml`) on the main domain will link to the sitemap on the dedicated domain for this language (e.g. `https://tr.example.com/sitemap.xml?lang=tr`).
+- Values should be hostnames (no scheme).
+- Used by `alternate_url(lang)`, `{% alternates %}`, `{% sitemap_alternates %}` and `{% canonical %}` tags.
 
 In `[javascript]` and `[css]` sections you can define options to build js and css for the site. Example:
 ```toml

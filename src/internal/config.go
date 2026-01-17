@@ -55,6 +55,7 @@ type (
 		DebugRoute                         string         `toml:"debug_route"`
 		TranslateStreams                   uint16         `toml:"translate_streams"` // number of simultaneous streams for translation
 		CanonicalNoPagination              bool           `toml:"canonical_no_pagination"`
+		FrameAncestors                     []string       `toml:"frame_ancestors"`
 	}
 	Frontend struct {
 		SitesPath                string   `toml:"sites_path"`
@@ -144,6 +145,7 @@ func InitConfig(configPath string) {
 			ToplistDataUrl:       "/_toplist_data.json",
 			ApiTimeout:           types.Duration(time.Second * 20),
 			TranslateStreams:     10,
+			FrameAncestors:       []string{"*"},
 		},
 		Frontend: Frontend{
 			MaxDmcaMinute:            5,

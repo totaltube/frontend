@@ -68,15 +68,34 @@ func getCanonical(ctx pongo2.Context, page int64, q ...url.Values) string {
 	}
 	replacedLang := false
 	if config.General.MultiLanguage && config.LanguageDomains[langId] != "" {
-		canonicalPrefix = "https://" + config.LanguageDomains[langId]
-		route = strings.ReplaceAll(config.Routes.LanguageTemplate, "{route}", route)
-		route = strings.ReplaceAll(route, "{lang}", langId)
-		replacedLang = true
+		if target, ok := internal.ParseLanguageDomainTarget(config.LanguageDomains[langId]); ok {
+			canonicalPrefix = "https://" + target.Host
+			if target.IsDedicated {
+				replacedLang = true
+				route = strings.ReplaceAll(route, "{lang}", "")
+				if strings.HasPrefix(route, "//") {
+					route = "/" + strings.TrimPrefix(route, "//")
+				}
+				route = strings.ReplaceAll(route, "//", "/")
+			} else {
+				if strings.Contains(route, "{lang}") {
+					route = strings.ReplaceAll(route, "{lang}", langId)
+				} else {
+					route = strings.ReplaceAll(config.Routes.LanguageTemplate, "{route}", route)
+					route = strings.ReplaceAll(route, "{lang}", langId)
+				}
+				replacedLang = true
+			}
+		}
 	}
 	if config.General.MultiLanguage && (langId != config.General.DefaultLanguage || !config.General.NoRedirectDefaultLanguage) && !replacedLang {
 		// add language to the route if it's not the default language
-		route = strings.ReplaceAll(config.Routes.LanguageTemplate, "{route}", route)
-		route = strings.ReplaceAll(route, "{lang}", langId)
+		if strings.Contains(route, "{lang}") {
+			route = strings.ReplaceAll(route, "{lang}", langId)
+		} else {
+			route = strings.ReplaceAll(config.Routes.LanguageTemplate, "{route}", route)
+			route = strings.ReplaceAll(route, "{lang}", langId)
+		}
 	}
 	for _, qq := range q {
 		for key, val := range qq {

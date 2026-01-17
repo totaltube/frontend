@@ -6,6 +6,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -93,7 +94,7 @@ var VideoEmbed = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if err != nil {
 				return ctx, err
 			}
-			if results.Type != "video" {
+			if results.Type != "video" && results.Type != "video-hotlink" {
 				log.Println("wrong type of video on embed page - ", results.Type)
 				return ctx, errors.New("content item not found")
 			}
@@ -121,5 +122,15 @@ var VideoEmbed = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("X-Robots-Tag", "noindex")
+	w.Header().Del("X-Frame-Options")
+	if len(config.General.FrameAncestors) > 0 {
+		w.Header().Set("Content-Security-Policy", "frame-ancestors "+strings.Join(config.General.FrameAncestors, " "))
+		if slices.Contains(config.General.FrameAncestors, "*") {
+			w.Header().Set("X-Frame-Options", "ALLOWALL")
+		}
+	} else {
+		w.Header().Set("Content-Security-Policy", "frame-ancestors *")
+		w.Header().Set("X-Frame-Options", "ALLOWALL")
+	}
 	render.HTML(w, r, string(parsed))
 })

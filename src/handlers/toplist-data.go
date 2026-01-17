@@ -64,6 +64,12 @@ var ToplistData = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) 
 		if len(item.Categories) > 0 {
 			category = item.Categories[0].Slug
 		}
+		args := []interface{}{"full_url", true, "id", item.Id, "slug", item.Slug, "category", category}
+		if d, ok := config.LanguageDomains[lang]; ok && d != "" {
+			if target, ok := internal.ParseLanguageDomainTarget(d); ok && target.IsDedicated {
+				args = append(args, "is_dedicated", true)
+			}
+		}
 		return types.ToplistItem{
 			Title:                   item.Title,
 			Description:             description,
@@ -73,7 +79,7 @@ var ToplistData = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) 
 			HiresThumb:              hiresThumb,
 			ContentData: types.ToplistContentData{
 				ContentId: item.Id,
-				Url:       site.GetLink("content-item", config, hostName, lang, false, "full_url", true, "id", item.Id, "slug", item.Slug, "category", category),
+				Url:       site.GetLink("content-item", config, hostName, lang, false, args...),
 			},
 		}
 	}
@@ -183,7 +189,8 @@ func buildToplistLanguageLinks(config *types.Config, fallbackHost string) map[st
 			changeLangLink = false
 		}
 		hostForLink := strings.TrimSpace(fallbackHost)
-		if domainValue := strings.TrimSpace(config.LanguageDomains[language.Id]); domainValue != "" {
+		domainValue := strings.TrimSpace(config.LanguageDomains[language.Id])
+		if domainValue != "" {
 			if target, ok := internal.ParseLanguageDomainTarget(domainValue); ok {
 				hostForLink = target.Host
 			} else {
@@ -199,6 +206,12 @@ func buildToplistLanguageLinks(config *types.Config, fallbackHost string) map[st
 		}
 		args := make([]any, 0, 6)
 		args = append(args, "full_url", true)
+		if domainValue != "" {
+			if target, ok := internal.ParseLanguageDomainTarget(domainValue); ok && target.IsDedicated {
+				args = append(args, "is_dedicated", true)
+			}
+		}
+
 		link := site.GetLink(route, config, hostForLink, language.Id, changeLangLink, args...)
 		if link == "" {
 			continue

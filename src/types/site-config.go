@@ -158,6 +158,7 @@ type (
 		RandomizeRatio                     float64  `toml:"randomize_ratio"`
 		CacheKeyQueryParams                []string `toml:"cache_key_query_params"` // query params to mention in cache key
 		CanonicalNoPagination              *bool    `toml:"canonical_no_pagination"`
+		FrameAncestors                     []string `toml:"frame_ancestors"`
 	}
 	CacheTimeouts struct {
 		ContentItem             *Duration `toml:"content_item"`

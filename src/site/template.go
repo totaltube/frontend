@@ -58,7 +58,7 @@ func (ts *templates) get(name string) (*pongo2.Template, error) {
 		}
 	}
 	if name != "sitemap-video" {
-		log.Println(name, "template not found")
+		log.Println(name, ts.path, "template not found")
 	}
 	return nil, ErrTemplateNotFound
 }

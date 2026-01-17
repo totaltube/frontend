@@ -108,6 +108,20 @@ func LangHandlers(hr *chi.Mux, route string, siteConfig *types.Config, handler h
 		}
 		hr.Handle(preparedRoute, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			currentHost := internal.NormalizeHost(r.Host)
+
+			// Fix for Dedicated Domains falling back to Main Router...
+			if langId == siteConfig.General.DefaultLanguage {
+				if dedicatedLang := internal.GetLanguageForDomain(currentHost, siteConfig); dedicatedLang != "" && dedicatedLang != langId {
+					// Verify it is indeed dedicated (GetLanguageForDomain implies strict configuration)
+					if d, ok := siteConfig.LanguageDomains[dedicatedLang]; ok {
+						if target, ok := internal.ParseLanguageDomainTarget(d); ok && target.IsDedicated && target.NormalizedHost == currentHost {
+							// Switch to the dedicated language
+							langId = dedicatedLang
+						}
+					}
+				}
+			}
+
 			// Check if we need to redirect to the correct domain for this language
 			if d, ok := siteConfig.LanguageDomains[langId]; ok && d != "" {
 				targetHost := internal.NormalizeHost(d)
@@ -212,7 +226,16 @@ func LangHandlers(hr *chi.Mux, route string, siteConfig *types.Config, handler h
 			if langCookie == nil && len(siteConfig.LanguageDomains) > 0 {
 				defaultDomain, hasDefault := internal.GetDefaultLanguageDomainTarget(siteConfig)
 				currentHost := internal.NormalizeHost(r.Host)
-				if hasDefault && currentHost != defaultDomain.NormalizedHost && internal.HostInLanguageDomains(currentHost, siteConfig.LanguageDomains) {
+
+				isDedicated := false
+				for _, raw := range siteConfig.LanguageDomains {
+					if target, ok := internal.ParseLanguageDomainTarget(raw); ok && target.IsDedicated && target.NormalizedHost == currentHost {
+						isDedicated = true
+						break
+					}
+				}
+
+				if hasDefault && !isDedicated && currentHost != defaultDomain.NormalizedHost && internal.HostInLanguageDomains(currentHost, siteConfig.LanguageDomains) {
 					redirectPath := r.URL.Path
 					if r.URL.RawQuery != "" {
 						redirectPath += "?" + r.URL.RawQuery
@@ -230,7 +253,9 @@ func LangHandlers(hr *chi.Mux, route string, siteConfig *types.Config, handler h
 			if langCookie != nil {
 				langValue = langCookie.Value
 			}
-			if siteConfig.General.NoDetectLanguage && langCookie == nil {
+			if domainLang := internal.GetLanguageForDomain(hostName, siteConfig); domainLang != "" {
+				langValue = domainLang
+			} else if siteConfig.General.NoDetectLanguage && langCookie == nil {
 				langValue = siteConfig.General.DefaultLanguage
 			}
 			lang := internal.DetectLanguage(langValue, siteConfig.General.DefaultLanguage, r.Header.Get("Accept-Language"))
@@ -289,7 +314,14 @@ func LangHandlers(hr *chi.Mux, route string, siteConfig *types.Config, handler h
 					}
 				}
 			}
-			if siteConfig.General.NoRedirectDefaultLanguage && lang.Id == siteConfig.General.DefaultLanguage {
+			isDedicatedAndCorrect := false
+			if d, ok := siteConfig.LanguageDomains[lang.Id]; ok {
+				if target, ok := internal.ParseLanguageDomainTarget(d); ok && target.IsDedicated && target.NormalizedHost == hostName {
+					isDedicatedAndCorrect = true
+				}
+			}
+
+			if (siteConfig.General.NoRedirectDefaultLanguage && lang.Id == siteConfig.General.DefaultLanguage) || isDedicatedAndCorrect {
 				ctx := context.WithValue(r.Context(), types.ContextKeyLang, lang.Id)
 				ctx = context.WithValue(ctx, types.ContextKeyIsXDefault, true)
 				middlewares.BadBotMiddleware(handler).ServeHTTP(w, r.WithContext(ctx))
@@ -313,7 +345,16 @@ func LangHandlers(hr *chi.Mux, route string, siteConfig *types.Config, handler h
 			if langCookie == nil && len(siteConfig.LanguageDomains) > 0 {
 				defaultDomain, hasDefault := internal.GetDefaultLanguageDomainTarget(siteConfig)
 				currentHost := internal.NormalizeHost(r.Host)
-				if hasDefault && currentHost != defaultDomain.NormalizedHost && internal.HostInLanguageDomains(currentHost, siteConfig.LanguageDomains) {
+
+				isDedicated := false
+				for _, raw := range siteConfig.LanguageDomains {
+					if target, ok := internal.ParseLanguageDomainTarget(raw); ok && target.IsDedicated && target.NormalizedHost == currentHost {
+						isDedicated = true
+						break
+					}
+				}
+
+				if hasDefault && !isDedicated && currentHost != defaultDomain.NormalizedHost && internal.HostInLanguageDomains(currentHost, siteConfig.LanguageDomains) {
 					redirectPath := r.URL.Path
 					if r.URL.RawQuery != "" {
 						redirectPath += "?" + r.URL.RawQuery
@@ -331,7 +372,9 @@ func LangHandlers(hr *chi.Mux, route string, siteConfig *types.Config, handler h
 			if langCookie != nil {
 				langValue = langCookie.Value
 			}
-			if siteConfig.General.NoDetectLanguage && langCookie == nil {
+			if domainLang := internal.GetLanguageForDomain(internal.NormalizeHost(r.Host), siteConfig); domainLang != "" {
+				langValue = domainLang
+			} else if siteConfig.General.NoDetectLanguage && langCookie == nil {
 				langValue = siteConfig.General.DefaultLanguage
 			}
 			lang := internal.DetectLanguage(langValue, siteConfig.General.DefaultLanguage, r.Header.Get("Accept-Language"))
@@ -345,7 +388,15 @@ func LangHandlers(hr *chi.Mux, route string, siteConfig *types.Config, handler h
 			redirectUri = strings.ReplaceAll(langTemplate, "{lang}", lang.Id)
 			var uri = r.URL.Path
 			redirectUri = strings.ReplaceAll(redirectUri, "{route}", uri)
-			if siteConfig.General.NoRedirectDefaultLanguage && lang.Id == siteConfig.General.DefaultLanguage || redirectUri == uri {
+			isDedicatedAndCorrect := false
+			currentHost := internal.NormalizeHost(r.Host)
+			if d, ok := siteConfig.LanguageDomains[lang.Id]; ok {
+				if target, ok := internal.ParseLanguageDomainTarget(d); ok && target.IsDedicated && target.NormalizedHost == currentHost {
+					isDedicatedAndCorrect = true
+				}
+			}
+
+			if (siteConfig.General.NoRedirectDefaultLanguage && lang.Id == siteConfig.General.DefaultLanguage) || redirectUri == uri || isDedicatedAndCorrect {
 				ctx := context.WithValue(r.Context(), types.ContextKeyLang, lang.Id)
 				ctx = context.WithValue(ctx, types.ContextKeyIsXDefault, true)
 				middlewares.BadBotMiddleware(handler).ServeHTTP(w, r.WithContext(ctx))

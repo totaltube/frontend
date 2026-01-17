@@ -115,8 +115,23 @@ func getAlternate(ctx pongo2.Context, langId string, page int64, includePaginati
 		}
 	}
 	if config.General.MultiLanguage && (config.General.DefaultLanguage != langId || !config.General.NoRedirectDefaultLanguage) {
-		route = strings.ReplaceAll(langTemplate, "{route}", route)
-		route = strings.ReplaceAll(route, "{lang}", langId)
+		isDedicated := false
+		if d, ok := config.LanguageDomains[langId]; ok && d != "" {
+			if target, ok := internal.ParseLanguageDomainTarget(d); ok && target.IsDedicated {
+				isDedicated = true
+			}
+		}
+
+		if isDedicated {
+			route = strings.ReplaceAll(route, "{lang}", "")
+			if strings.HasPrefix(route, "//") {
+				route = "/" + strings.TrimPrefix(route, "//")
+			}
+			route = strings.ReplaceAll(route, "//", "/")
+		} else {
+			route = strings.ReplaceAll(langTemplate, "{route}", route)
+			route = strings.ReplaceAll(route, "{lang}", langId)
+		}
 	}
 	for _, qq := range q {
 		for key, val := range qq {
@@ -137,13 +152,33 @@ func GenerateAlternateURL(ctx pongo2.Context, alternateLang string) string {
 	if templateName, ok := ctx["page_template"].(string); ok && templateName == "sitemap-video" {
 		if contentItem, ok := ctx["content_item"].(*types.ContentResult); ok && contentItem != nil {
 			langHost := hostName
+			if config.Hostname != "" && langHost != config.Hostname {
+				langHost = config.Hostname
+			}
+			changeLangLink := alternateLang != config.General.DefaultLanguage
 			if d, ok := internal.GetDefaultLanguageDomainValue(config); ok && d != "" {
 				langHost = d
 			}
 			if d, ok := config.LanguageDomains[alternateLang]; ok && d != "" {
-				langHost = d
+				if target, ok := internal.ParseLanguageDomainTarget(d); ok {
+					langHost = target.Host
+					if target.IsDedicated {
+						return GetLink(
+							"content_item",
+							config,
+							langHost,
+							alternateLang,
+							changeLangLink,
+							"slug", contentItem.Slug,
+							"id", contentItem.Id,
+							"categories", contentItem.Categories,
+							"full_url", true,
+							"is_dedicated", true,
+						)
+					}
+				}
 			}
-			changeLangLink := alternateLang != config.General.DefaultLanguage
+
 			return GetLink(
 				"content_item",
 				config,
@@ -163,13 +198,19 @@ func GenerateAlternateURL(ctx pongo2.Context, alternateLang string) string {
 	}
 	var canonicalUrl = strings.TrimSuffix(config.General.CanonicalUrl, "/")
 	if canonicalUrl == "" {
-		canonicalUrl = "https://" + hostName
+		if config.Hostname != "" {
+			canonicalUrl = "https://" + config.Hostname
+		} else {
+			canonicalUrl = "https://" + hostName
+		}
 	}
 	if d, ok := internal.GetDefaultLanguageDomainValue(config); ok && d != "" {
 		canonicalUrl = "https://" + d
 	}
 	if d, ok := config.LanguageDomains[alternateLang]; ok && d != "" {
-		canonicalUrl = "https://" + d
+		if target, ok := internal.ParseLanguageDomainTarget(d); ok {
+			canonicalUrl = "https://" + target.Host
+		}
 	}
 	if templateName, ok := ctx["page_template"].(string); ok && templateName == "search" {
 		// Search page alternate falls back to root for target language
@@ -194,7 +235,11 @@ func (node *tagAlternateNode) Execute(ctx *pongo2.ExecutionContext, writer pongo
 	}
 	var canonicalUrl = strings.TrimSuffix(config.General.CanonicalUrl, "/")
 	if canonicalUrl == "" {
-		canonicalUrl = "https://" + hostName
+		if config.Hostname != "" {
+			canonicalUrl = "https://" + config.Hostname
+		} else {
+			canonicalUrl = "https://" + hostName
+		}
 	}
 	if !config.General.MultiLanguage {
 		if d, ok := internal.GetDefaultLanguageDomainValue(config); ok && d != "" {
@@ -222,7 +267,9 @@ func (node *tagAlternateNode) Execute(ctx *pongo2.ExecutionContext, writer pongo
 		canonicalUrl = "https://" + d
 	}
 	if domain, ok := config.LanguageDomains[alternateLang]; ok && domain != "" {
-		canonicalUrl = "https://" + domain
+		if target, ok := internal.ParseLanguageDomainTarget(domain); ok {
+			canonicalUrl = "https://" + target.Host
+		}
 	}
 	if templateName, ok := context.Public["page_template"].(string); ok && templateName == "search" {
 		// Search page doesn't have alternate. Return link to the root

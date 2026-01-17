@@ -25,10 +25,11 @@ import (
 	"sersh.com/totaltube/frontend/types"
 )
 
-type hostRouter struct {
-	configPath string
-	path       string
-	handler    http.Handler
+type siteRouters struct {
+	configPath        string
+	path              string
+	mainHandler       http.Handler
+	dedicatedHandlers map[string]http.Handler // domain -> handler
 }
 
 func fixPageAndIdRoute(pageRoute string) string {
@@ -52,12 +53,271 @@ func normalizeHostHeader(hostHeader string) string {
 	return normalizedHost
 }
 
-func InitRouter() http.Handler {
-	var hosts atomic.Value // map[string]*hostRouter
-	hosts.Store(map[string]*hostRouter{})
+// setupRouter creates a chi.Router for a specific configuration.
+// configPath, sitePath: paths to config and site directory
+// forceLang: if set, this router is strictly for this language (Dedicated Domain mode)
+func setupRouter(configPath, sitePath, forceLang string) http.Handler {
+	hr := chi.NewRouter()
+	hr.Use(middleware.Recoverer)
+	hr.Use(middleware.Timeout(60 * time.Second))
+	hr.Use(middleware.GetHead)
+	if internal.Config.General.EnableAccessLog {
+		hr.Use(middleware.Logger)
+		log.Println("Using access log")
+	}
+	hr.Use(middleware.StripSlashes)
 
-	var primaryRoutersMu sync.Mutex
-	primaryRouters := map[string]*hostRouter{} // configPath -> router
+	// Context and Redirect Middleware
+	hr.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			config := internal.GetConfig(configPath, api.UpdateConfigRetry)
+			r = r.WithContext(context.WithValue(r.Context(), types.ContextKeyConfig, config))
+			r = r.WithContext(context.WithValue(r.Context(), types.ContextKeyPath, sitePath))
+
+			if forceLang != "" {
+				// Dedicated Domain: Force language in context
+				r = r.WithContext(context.WithValue(r.Context(), types.ContextKeyLang, forceLang))
+				// No HandleLanguageDomainRedirect here because we assume the routing to this handler
+				// implies we are on the correct dedicated domain.
+			} else {
+				// Standard/Main/Shared Mode
+				r = r.WithContext(context.WithValue(r.Context(), types.ContextKeyLang, config.General.DefaultLanguage))
+				if handlers.HandleLanguageDomainRedirect(w, r, config) {
+					return
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+
+	dir := http.Dir(filepath.Join(sitePath, "public"))
+	fileServer := http.FileServer(dir)
+	// Serving static if it exists in the public route
+	hr.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if (r.Method == "GET" || r.Method == "") && strings.ContainsRune(r.URL.Path, '.') {
+				if _, err := os.Stat(filepath.Join(sitePath, "public", r.URL.Path)); err == nil {
+					fileServer.ServeHTTP(w, r)
+					return
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	// Can check if headers are sent
+	hr.Use(middlewares.HeadersSentMiddleware)
+
+	// Helper to register a handler.
+	// If forceLang is set, we register directly (MultiLanguage treated as false for routing structure).
+	// If not, we use LangHandlers if MultiLanguage is true.
+	register := func(route string, handler http.Handler) {
+		if route == "" || route == "-" {
+			return
+		}
+		// We obtain config dynamically inside handlers, but for router registration we need current snapshot.
+		// Note: Route changes require server restart or hot-reload triggering rebuild.
+		// Use internal.GetConfig here just for reading flags?
+		// Typically InitRouter is called once, but this func is called during init.
+		// We can get config from variable inside InitRouter loop and pass it?
+		// But this function signature is cleaner being standalone. Use GetConfig.
+		cfg := internal.GetConfig(configPath, api.UpdateConfigRetry) // potentially heavy? it should be cached
+
+		if forceLang != "" {
+			// Dedicated mode: Serve at root, clean path.
+			// Remove {lang} form route if present?
+			// LangHandlers logic:
+			// if route has {lang} -> replace with langId.
+			// if route uses language_template -> template it.
+			// Here we want the FINAL route for this language.
+
+			// Simplified logic mirroring LangHandlers but for single lang without prefix
+			// CAUTION: Some routes might be defined as "/{lang}/foo". matching logic needs care.
+			// If route is "/category/{slug}", it stays same.
+			// If route is generic like top_content, it stays same.
+
+			// If the USER defined a custom route with {lang}, we should replace it with forceLang (or empty if it implies prefix?)
+			// Usually {lang} implies a prefix. In dedicated domain, we want NO prefix.
+			// So "/{lang}/popular" should become "/popular".
+
+			preparedRoute := route
+			if strings.Contains(route, "{lang}") {
+				// Route explicitly contains {lang}, e.g. "/{lang}/video".
+				// For dedicated domain, we likely want to REMOVE the lang part or replace with nothing?
+				// replacing with forceLang would make it "/ru/video", which defeats the purpose of dedicated domain "clean URL".
+				// BUT: The plan says "clean URLs".
+				// If config.Routes.Autocomplete is "/autocomplete", LangHandlers makes it "/ru/autocomplete".
+				// Here we want "/autocomplete".
+				// So we just use `route` as is?
+				// What if route is "/{lang}/..." ?
+				// In that case, we should probably strip it.
+				// For now let's assume standard routes usually don't have {lang} unless custom?
+				// Standard `LanguageTemplate` is used in LangHandlers. Here we IGNORE LanguageTemplate.
+
+				// If the route definition ITSELF has {lang}, we replace it with empty string? or forceLang?
+				// If I replace with `forceLang`, I get `/ru/...`.
+				// If valid clean url is desired, we should probably strip the prefix.
+				// Let's replace {lang} with "" (and clean double slashes).
+				preparedRoute = strings.ReplaceAll(route, "{lang}", "")
+				preparedRoute = strings.ReplaceAll(preparedRoute, "//", "/")
+			}
+			// If normal route (e.g. "/video"), we just use it.
+			hr.Handle(fixPageAndIdRoute(preparedRoute), middlewares.BadBotMiddleware(handler))
+			// Pagination?
+			// If pagination route is passed, we handle it same way.
+
+		} else {
+			// Standard mode
+			if cfg.General.MultiLanguage {
+				handlers.LangHandlers(hr, fixPageAndIdRoute(route), cfg, handler)
+			} else {
+				hr.Handle(fixPageAndIdRoute(route), middlewares.BadBotMiddleware(handler))
+			}
+		}
+	}
+
+	// Wrapper for pagination registration
+	registerPagination := func(route, paginationRoute string, handler http.Handler) {
+		register(route, handler)
+		if paginationRoute != "" && paginationRoute != "-" {
+			register(paginationRoute, handler)
+		}
+	}
+
+	cfg := internal.GetConfig(configPath, api.UpdateConfigRetry)
+
+	// Routes Registration
+	if cfg.Routes.Rating != "" && cfg.Routes.Rating != "-" {
+		hr.Handle(fixPageAndIdRoute(cfg.Routes.Rating), middlewares.BadBotMiddleware(handlers.Rating))
+	}
+	if cfg.Routes.Comments != "" && cfg.Routes.Comments != "-" {
+		hr.Handle(fixPageAndIdRoute(cfg.Routes.Comments), middlewares.BadBotMiddleware(handlers.Comments))
+	}
+
+	register(cfg.Routes.Autocomplete, handlers.Autocomplete)
+
+	registerPagination(cfg.Routes.Search, cfg.Routes.SearchPagination, handlers.Search)
+	registerPagination(cfg.Routes.Category, cfg.Routes.CategoryPagination, handlers.Category)
+	registerPagination(cfg.Routes.TopCategories, cfg.Routes.TopCategoriesPagination, handlers.TopCategories)
+	registerPagination(cfg.Routes.TopContent, cfg.Routes.TopContentPagination, handlers.TopContent)
+	registerPagination(cfg.Routes.Model, cfg.Routes.ModelPagination, handlers.Model)
+	registerPagination(cfg.Routes.Channel, cfg.Routes.ChannelPagination, handlers.Channel)
+
+	register(cfg.Routes.ContentItem, handlers.ContentItem)
+	registerPagination(cfg.Routes.New, cfg.Routes.NewPagination, handlers.New)
+	registerPagination(cfg.Routes.Long, cfg.Routes.LongPagination, handlers.Long)
+	registerPagination(cfg.Routes.Popular, cfg.Routes.PopularPagination, handlers.Popular)
+	registerPagination(cfg.Routes.Models, cfg.Routes.ModelsPagination, handlers.Models)
+
+	if cfg.Routes.Out != "" && cfg.Routes.Out != "-" {
+		hr.Handle(cfg.Routes.Out, middlewares.BadBotMiddleware(handlers.Out))
+	}
+
+	if cfg.Routes.FakePlayer != "" && cfg.Routes.FakePlayer != "-" {
+		// FakePlayer might need language handling?
+		// Existing code: if MultiLanguage { LangHandlers(...) }
+		register(cfg.Routes.FakePlayer, handlers.FakePlayer)
+	}
+
+	if cfg.Routes.VideoEmbed != "" && cfg.Routes.VideoEmbed != "-" {
+		register(cfg.Routes.VideoEmbed, handlers.VideoEmbed)
+	}
+
+	if cfg.Routes.Dmca != "" && cfg.Routes.Dmca != "-" {
+		register(cfg.Routes.Dmca, handlers.Dmca)
+	}
+
+	if internal.Config.Frontend.RouteRedirectContentItem != "" && internal.Config.Frontend.RouteRedirectContentItem != "-" {
+		hr.Handle(internal.Config.Frontend.RouteRedirectContentItem, handlers.RedirectToContentItem)
+	}
+
+	// Custom Routes
+	if cfg.Routes.Custom != nil {
+		for templateName, routePath := range cfg.Routes.Custom {
+			if strings.HasSuffix(templateName, "_multilang") {
+				continue
+			}
+			if strings.HasSuffix(templateName, "_pagination") {
+				continue
+			}
+			tName := templateName
+			paginationRoute, isCustomPaginationTemplate := cfg.Routes.Custom[tName+"_pagination"]
+			_, isCustomMultilangTemplate := cfg.Routes.Custom[tName+"_multilang"]
+
+			customHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				ctx := context.WithValue(r.Context(), types.ContextKeyCustomTemplateName, tName)
+				middlewares.BadBotMiddleware(handlers.Custom).ServeHTTP(w, r.WithContext(ctx))
+			})
+
+			// Logic for Custom Routes in Dedicated Mode:
+			// If forceLang set, and route has {lang}, strip/handle it?
+			// LangHandlers logic handles custom multilang template lookup.
+			// Here we just want to serve the template.
+			// If isCustomMultilangTemplate is true, it implies this route is language varied.
+			// In dedicated mode, we just serve it.
+
+			if forceLang != "" {
+				// Dedicated
+				preparedRoute := routePath
+				if strings.Contains(routePath, "{lang}") {
+					preparedRoute = strings.ReplaceAll(routePath, "{lang}", "")
+					preparedRoute = strings.ReplaceAll(preparedRoute, "//", "/")
+				}
+				hr.Handle(fixPageAndIdRoute(preparedRoute), customHandler)
+				if isCustomPaginationTemplate && paginationRoute != "" && paginationRoute != "-" {
+					preparedPag := paginationRoute
+					if strings.Contains(paginationRoute, "{lang}") {
+						preparedPag = strings.ReplaceAll(paginationRoute, "{lang}", "")
+						preparedPag = strings.ReplaceAll(preparedPag, "//", "/")
+					}
+					hr.Handle(fixPageAndIdRoute(preparedPag), customHandler)
+				}
+			} else {
+				// Standard
+				if cfg.General.MultiLanguage && (strings.Contains(routePath, "{lang}") || isCustomMultilangTemplate) {
+					handlers.LangHandlers(hr, fixPageAndIdRoute(routePath), cfg, customHandler)
+					if isCustomPaginationTemplate && paginationRoute != "" && paginationRoute != "-" {
+						handlers.LangHandlers(hr, fixPageAndIdRoute(paginationRoute), cfg, customHandler)
+					}
+				} else {
+					hr.Handle(fixPageAndIdRoute(routePath), customHandler)
+					if isCustomPaginationTemplate && paginationRoute != "" && paginationRoute != "-" {
+						hr.Handle(fixPageAndIdRoute(paginationRoute), customHandler)
+					}
+				}
+			}
+		}
+	}
+
+	if cfg.General.ToplistDataUrl == "" {
+		cfg.General.ToplistDataUrl = internal.Config.General.ToplistDataUrl
+	}
+	if cfg.General.ToplistDataUrl != "" {
+		hr.Handle(cfg.General.ToplistDataUrl, middlewares.BadBotMiddleware(handlers.ToplistData))
+	}
+	if cfg.Sitemap.Route != "" {
+		hr.Handle(cfg.Sitemap.Route, handlers.Sitemap)
+	}
+
+	blackholeRoute := internal.Config.General.DefaultBlackholeRoute
+	if cfg.Routes.Blackhole != "" {
+		blackholeRoute = cfg.Routes.Blackhole
+	}
+	if blackholeRoute != "" && blackholeRoute != "-" {
+		lo.ForEach(strings.Split(blackholeRoute, ","), func(s string, i int) {
+			route := strings.TrimSpace(s)
+			hr.Handle(route, handlers.Blackhole)
+		})
+	}
+	hr.NotFound(handlers.Handle404)
+	return hr
+}
+
+func InitRouter() http.Handler {
+	var hosts atomic.Value // map[string]http.Handler
+	hosts.Store(map[string]http.Handler{})
+
+	var siteRoutersMu sync.Mutex
+	routers := map[string]*siteRouters{} // configPath -> models
 
 	var initialized atomic.Bool
 
@@ -78,45 +338,82 @@ func InitRouter() http.Handler {
 	}
 
 	rebuildHosts := func() {
-		primaryRoutersMu.Lock()
-		defer primaryRoutersMu.Unlock()
+		siteRoutersMu.Lock()
+		defer siteRoutersMu.Unlock()
 
-		newHosts := map[string]*hostRouter{}
-		for _, hr := range primaryRouters {
-			primaryHost := internal.NormalizeHost(filepath.Base(hr.path))
+		newHosts := map[string]http.Handler{}
+		for _, sr := range routers {
+			// Register aliases and dedicated domains logic
+			cfg := internal.GetConfig(sr.configPath, api.UpdateConfigRetry)
+
+			primaryHost := ""
+			// If default domain is set in config, strict to it as primary host (handling symlinked folders)
+			if def, ok := internal.GetDefaultLanguageDomainTarget(cfg); ok && def.NormalizedHost != "" {
+				primaryHost = def.NormalizedHost
+			} else {
+				primaryHost = internal.NormalizeHost(filepath.Base(sr.path))
+			}
+
 			if primaryHost == "" {
-				log.Printf("warning: empty host for site directory %q (config %q), skipping", hr.path, hr.configPath)
+				log.Printf("warning: empty host for site directory %q (config %q), skipping", sr.path, sr.configPath)
 				continue
 			}
 			if existing := newHosts[primaryHost]; existing != nil {
-				log.Printf("warning: host %q from %q already registered by %q, keeping the first one", primaryHost, hr.configPath, existing.configPath)
+				// We don't have easy access to configPath of existing handler here since it's just http.Handler interface
+				// But collision logic remains same (first wins).
+				log.Printf("warning: host %q from %q already registered, skipping", primaryHost, sr.configPath)
 				continue
 			}
-			newHosts[primaryHost] = hr
+			newHosts[primaryHost] = sr.mainHandler
 
-			// Register additional host aliases from language_domains.
-			cfg := internal.GetConfig(hr.configPath, api.UpdateConfigRetry)
+			// We iterate through language domains to register them to correct handlers
 			for langKey, raw := range cfg.LanguageDomains {
 				target, ok := internal.ParseLanguageDomainTarget(raw)
 				if !ok || target == nil {
 					continue
 				}
 				aliasHost := target.NormalizedHost
-				if aliasHost == "" || aliasHost == primaryHost {
+				if aliasHost == "" {
 					continue
 				}
-				if existing := newHosts[aliasHost]; existing != nil && existing.configPath != hr.configPath {
-					log.Printf("warning: language domain host %q (key %q) from %q already registered by %q, skipping", aliasHost, langKey, hr.configPath, existing.configPath)
+
+				// Check if this domain is dedicated and has a dedicated handler
+				if target.IsDedicated {
+					if dedicatedHandler, ok := sr.dedicatedHandlers[aliasHost]; ok {
+						// Register dedicated handler for this domain
+						if existing := newHosts[aliasHost]; existing != nil {
+							log.Printf("warning: dedicated host %q (lang %q) from %q already registered, skipping", aliasHost, langKey, sr.configPath)
+							continue
+						}
+						// Register dedicated handler for this domain
+						if existing := newHosts[aliasHost]; existing != nil {
+							log.Printf("warning: dedicated host %q (lang %q) from %q already registered, skipping", aliasHost, langKey, sr.configPath)
+							continue
+						}
+						newHosts[aliasHost] = dedicatedHandler
+						continue
+					} else {
+						// Dedicated handler not found logic (if any previously existing) or just continue
+					}
+				}
+
+				// Otherwise (Shared or Main Alias), map to mainHandler
+				if aliasHost == primaryHost {
 					continue
 				}
-				newHosts[aliasHost] = hr
+				if existing := newHosts[aliasHost]; existing != nil {
+					// skipping log for aliases might be too verbose, but let's keep it safe
+					log.Printf("warning: alias host %q (lang %q) from %q already registered, skipping", aliasHost, langKey, sr.configPath)
+					continue
+				}
+				newHosts[aliasHost] = sr.mainHandler
 			}
 		}
 
 		hosts.Store(newHosts)
 	}
 
-	// Debounced rebuild: collapse rapid consecutive config changes into a single hosts-map swap.
+	// Debounced rebuild
 	go func() {
 		var t *time.Timer
 		for range rebuildCh {
@@ -158,298 +455,52 @@ func InitRouter() http.Handler {
 		if _, err := os.Stat(configPath); err != nil {
 			continue
 		}
+		// Load initial config to determine router structure
 		config := internal.GetConfigAndWatch(configPath, updateFn)
-		h := hostRouter{
-			configPath: configPath,
-			path:       m,
-		}
+
 		jsPath := filepath.Join(m, "js")
 		if _, err := os.Stat(jsPath); err == nil {
-			site.WatchJS(jsPath, configPath) // Следить за директорией и пересоздавать js
+			site.WatchJS(jsPath, configPath)
 		}
 		scssPath := filepath.Join(m, "scss")
 		if _, err := os.Stat(scssPath); err == nil {
-			site.WatchScss(scssPath, configPath) // Следить за scss и пересоздавать css
+			site.WatchScss(scssPath, configPath)
 		}
-		hr := chi.NewRouter()
-		hr.Use(middleware.Recoverer)
-		hr.Use(middleware.Timeout(60 * time.Second))
-		hr.Use(middleware.GetHead)
-		if internal.Config.General.EnableAccessLog {
-			hr.Use(middleware.Logger)
-			log.Println("Using access log")
+
+		// Prepare Site Routers
+		sr := &siteRouters{
+			configPath:        configPath,
+			path:              m,
+			dedicatedHandlers: make(map[string]http.Handler),
 		}
-		hr.Use(middleware.StripSlashes)
-		// Handle language domain redirect and set config in context
-		hr.Use(func(next http.Handler) http.Handler {
-			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				config := internal.GetConfig(configPath, api.UpdateConfigRetry)
-				r = r.WithContext(context.WithValue(r.Context(), types.ContextKeyConfig, config))
-				r = r.WithContext(context.WithValue(r.Context(), types.ContextKeyPath, h.path))
-				r = r.WithContext(context.WithValue(r.Context(), types.ContextKeyLang, config.General.DefaultLanguage))
-				if handlers.HandleLanguageDomainRedirect(w, r, config) {
-					return
-				}
-				next.ServeHTTP(w, r)
-			})
-		})
-		dir := http.Dir(filepath.Join(m, "public"))
-		fileServer := http.FileServer(dir)
-		// Serving static if it exists in the public route
-		hr.Use(func(next http.Handler) http.Handler {
-			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if (r.Method == "GET" || r.Method == "") && strings.ContainsRune(r.URL.Path, '.') {
-					if _, err := os.Stat(filepath.Join(m, "public", r.URL.Path)); err == nil {
-						fileServer.ServeHTTP(w, r)
-						return
-					}
-				}
-				next.ServeHTTP(w, r)
-			})
-		})
-		// Can check if headers are sent
-		hr.Use(middlewares.HeadersSentMiddleware)
-		if config.Routes.Rating != "" && config.Routes.Rating != "-" {
-			hr.Handle(fixPageAndIdRoute(config.Routes.Rating), middlewares.BadBotMiddleware(handlers.Rating))
-		}
-		if config.Routes.Comments != "" && config.Routes.Comments != "-" {
-			hr.Handle(fixPageAndIdRoute(config.Routes.Comments), middlewares.BadBotMiddleware(handlers.Comments))
-		}
-		if config.Routes.Autocomplete != "" && config.Routes.Autocomplete != "-" {
-			if config.General.MultiLanguage {
-				handlers.LangHandlers(hr, fixPageAndIdRoute(config.Routes.Autocomplete), config, handlers.Autocomplete)
-			} else {
-				hr.Handle(fixPageAndIdRoute(config.Routes.Autocomplete), middlewares.BadBotMiddleware(handlers.Autocomplete))
-			}
-		}
-		if config.Routes.Search != "" && config.Routes.Search != "-" {
-			if config.General.MultiLanguage {
-				handlers.LangHandlers(hr, fixPageAndIdRoute(config.Routes.Search), config, handlers.Search)
-				if config.Routes.SearchPagination != "" && config.Routes.SearchPagination != "-" {
-					handlers.LangHandlers(hr, fixPageAndIdRoute(config.Routes.SearchPagination), config, handlers.Search)
-				}
-			} else {
-				hr.Handle(fixPageAndIdRoute(config.Routes.Search), middlewares.BadBotMiddleware(handlers.Search))
-				if config.Routes.SearchPagination != "" && config.Routes.SearchPagination != "-" {
-					hr.Handle(fixPageAndIdRoute(config.Routes.SearchPagination), middlewares.BadBotMiddleware(handlers.Search))
-				}
-			}
-		}
-		if config.Routes.Category != "" && config.Routes.Category != "-" {
-			if config.General.MultiLanguage {
-				handlers.LangHandlers(hr, fixPageAndIdRoute(config.Routes.Category), config, handlers.Category)
-				if config.Routes.CategoryPagination != "" && config.Routes.CategoryPagination != "-" {
-					handlers.LangHandlers(hr, fixPageAndIdRoute(config.Routes.CategoryPagination), config, handlers.Category)
-				}
-			} else {
-				hr.Handle(fixPageAndIdRoute(config.Routes.Category), middlewares.BadBotMiddleware(handlers.Category))
-				if config.Routes.CategoryPagination != "" && config.Routes.CategoryPagination != "-" {
-					hr.Handle(fixPageAndIdRoute(config.Routes.CategoryPagination), middlewares.BadBotMiddleware(handlers.Category))
-				}
-			}
-		}
-		if config.Routes.TopCategories != "" && config.Routes.TopCategories != "-" {
-			if config.General.MultiLanguage {
-				handlers.LangHandlers(hr, fixPageAndIdRoute(config.Routes.TopCategories), config, handlers.TopCategories)
-				if config.Routes.TopCategoriesPagination != "" && config.Routes.TopCategoriesPagination != "-" {
-					handlers.LangHandlers(hr, fixPageAndIdRoute(config.Routes.TopCategoriesPagination), config, handlers.TopCategories)
-				}
-			} else {
-				hr.Handle(fixPageAndIdRoute(config.Routes.TopCategories), middlewares.BadBotMiddleware(handlers.TopCategories))
-				if config.Routes.TopCategoriesPagination != "" && config.Routes.TopCategoriesPagination != "-" {
-					hr.Handle(fixPageAndIdRoute(config.Routes.TopCategoriesPagination), middlewares.BadBotMiddleware(handlers.TopCategories))
-				}
-			}
-		}
-		if config.Routes.TopContent != "" && config.Routes.TopContent != "-" {
-			if config.General.MultiLanguage {
-				handlers.LangHandlers(hr, fixPageAndIdRoute(config.Routes.TopContent), config, handlers.TopContent)
-				if config.Routes.TopContentPagination != "" && config.Routes.TopContentPagination != "-" {
-					handlers.LangHandlers(hr, fixPageAndIdRoute(config.Routes.TopContentPagination), config, handlers.TopContent)
-				}
-			} else {
-				hr.Handle(fixPageAndIdRoute(config.Routes.TopContent), middlewares.BadBotMiddleware(handlers.TopContent))
-				if config.Routes.TopContentPagination != "" && config.Routes.TopContentPagination != "-" {
-					hr.Handle(fixPageAndIdRoute(config.Routes.TopContentPagination), middlewares.BadBotMiddleware(handlers.TopContent))
-				}
-			}
-		}
-		if config.Routes.Model != "" && config.Routes.Model != "-" {
-			if config.General.MultiLanguage {
-				handlers.LangHandlers(hr, fixPageAndIdRoute(config.Routes.Model), config, handlers.Model)
-				if config.Routes.ModelPagination != "" && config.Routes.ModelPagination != "-" {
-					handlers.LangHandlers(hr, fixPageAndIdRoute(config.Routes.ModelPagination), config, handlers.Model)
-				}
-			} else {
-				hr.Handle(fixPageAndIdRoute(config.Routes.Model), middlewares.BadBotMiddleware(handlers.Model))
-				if config.Routes.ModelPagination != "" && config.Routes.ModelPagination != "-" {
-					hr.Handle(fixPageAndIdRoute(config.Routes.ModelPagination), middlewares.BadBotMiddleware(handlers.Model))
-				}
-			}
-		}
-		if config.Routes.Channel != "" && config.Routes.Channel != "-" {
-			if config.General.MultiLanguage {
-				handlers.LangHandlers(hr, fixPageAndIdRoute(config.Routes.Channel), config, handlers.Channel)
-				if config.Routes.ChannelPagination != "" && config.Routes.ChannelPagination != "-" {
-					handlers.LangHandlers(hr, fixPageAndIdRoute(config.Routes.ChannelPagination), config, handlers.Channel)
-				}
-			} else {
-				hr.Handle(fixPageAndIdRoute(config.Routes.Channel), middlewares.BadBotMiddleware(handlers.Channel))
-				if config.Routes.ChannelPagination != "" && config.Routes.ChannelPagination != "-" {
-					hr.Handle(fixPageAndIdRoute(config.Routes.ChannelPagination), middlewares.BadBotMiddleware(handlers.Channel))
-				}
-			}
-		}
-		if config.Routes.ContentItem != "" && config.Routes.ContentItem != "-" {
-			if config.General.MultiLanguage {
-				handlers.LangHandlers(hr, fixPageAndIdRoute(config.Routes.ContentItem), config, handlers.ContentItem)
-			} else {
-				hr.Handle(fixPageAndIdRoute(config.Routes.ContentItem), middlewares.BadBotMiddleware(handlers.ContentItem))
-			}
-		}
-		if config.Routes.New != "" && config.Routes.New != "-" {
-			if config.General.MultiLanguage {
-				handlers.LangHandlers(hr, fixPageAndIdRoute(config.Routes.New), config, handlers.New)
-				if config.Routes.NewPagination != "" && config.Routes.NewPagination != "-" {
-					handlers.LangHandlers(hr, fixPageAndIdRoute(config.Routes.NewPagination), config, handlers.New)
-				}
-			} else {
-				hr.Handle(fixPageAndIdRoute(config.Routes.New), middlewares.BadBotMiddleware(handlers.New))
-				if config.Routes.NewPagination != "" && config.Routes.NewPagination != "-" {
-					hr.Handle(fixPageAndIdRoute(config.Routes.NewPagination), middlewares.BadBotMiddleware(handlers.New))
-				}
-			}
-		}
-		if config.Routes.Long != "" && config.Routes.Long != "-" {
-			if config.General.MultiLanguage {
-				handlers.LangHandlers(hr, fixPageAndIdRoute(config.Routes.Long), config, handlers.Long)
-				if config.Routes.LongPagination != "" && config.Routes.LongPagination != "-" {
-					handlers.LangHandlers(hr, fixPageAndIdRoute(config.Routes.LongPagination), config, handlers.Long)
-				}
-			} else {
-				hr.Handle(fixPageAndIdRoute(config.Routes.Long), middlewares.BadBotMiddleware(handlers.Long))
-				if config.Routes.LongPagination != "" && config.Routes.LongPagination != "-" {
-					hr.Handle(fixPageAndIdRoute(config.Routes.LongPagination), middlewares.BadBotMiddleware(handlers.Long))
-				}
-			}
-		}
-		if config.Routes.Popular != "" && config.Routes.Popular != "-" {
-			if config.General.MultiLanguage {
-				handlers.LangHandlers(hr, fixPageAndIdRoute(config.Routes.Popular), config, handlers.Popular)
-				if config.Routes.PopularPagination != "" && config.Routes.PopularPagination != "-" {
-					handlers.LangHandlers(hr, fixPageAndIdRoute(config.Routes.PopularPagination), config, handlers.Popular)
-				}
-			} else {
-				hr.Handle(fixPageAndIdRoute(config.Routes.Popular), middlewares.BadBotMiddleware(handlers.Popular))
-				if config.Routes.PopularPagination != "" && config.Routes.PopularPagination != "-" {
-					hr.Handle(fixPageAndIdRoute(config.Routes.PopularPagination), middlewares.BadBotMiddleware(handlers.Popular))
-				}
-			}
-		}
-		if config.Routes.Models != "" && config.Routes.Models != "-" {
-			if config.General.MultiLanguage {
-				handlers.LangHandlers(hr, fixPageAndIdRoute(config.Routes.Models), config, handlers.Models)
-				if config.Routes.ModelsPagination != "" && config.Routes.ModelsPagination != "-" {
-					handlers.LangHandlers(hr, fixPageAndIdRoute(config.Routes.ModelsPagination), config, handlers.Models)
-				}
-			} else {
-				hr.Handle(fixPageAndIdRoute(config.Routes.Models), middlewares.BadBotMiddleware(handlers.Models))
-				if config.Routes.ModelsPagination != "" && config.Routes.ModelsPagination != "-" {
-					hr.Handle(fixPageAndIdRoute(config.Routes.ModelsPagination), middlewares.BadBotMiddleware(handlers.Models))
-				}
-			}
-		}
-		if config.Routes.Out != "" && config.Routes.Out != "-" {
-			hr.Handle(config.Routes.Out, middlewares.BadBotMiddleware(handlers.Out))
-		}
-		if config.Routes.FakePlayer != "" && config.Routes.FakePlayer != "-" {
-			if config.General.MultiLanguage {
-				handlers.LangHandlers(hr, config.Routes.FakePlayer, config, handlers.FakePlayer)
-			} else {
-				hr.Handle(config.Routes.FakePlayer, middlewares.BadBotMiddleware(handlers.FakePlayer))
-			}
-		}
-		if config.Routes.VideoEmbed != "" && config.Routes.VideoEmbed != "-" {
-			if config.General.MultiLanguage {
-				handlers.LangHandlers(hr, config.Routes.VideoEmbed, config, handlers.VideoEmbed)
-			} else {
-				hr.Handle(config.Routes.VideoEmbed, middlewares.BadBotMiddleware(handlers.VideoEmbed))
-			}
-		}
-		if config.Routes.Dmca != "" && config.Routes.Dmca != "-" {
-			if config.General.MultiLanguage {
-				handlers.LangHandlers(hr, config.Routes.Dmca, config, handlers.Dmca)
-			} else {
-				hr.Handle(config.Routes.Dmca, middlewares.BadBotMiddleware(handlers.Dmca))
-			}
-		}
-		if internal.Config.Frontend.RouteRedirectContentItem != "" && internal.Config.Frontend.RouteRedirectContentItem != "-" {
-			hr.Handle(internal.Config.Frontend.RouteRedirectContentItem, handlers.RedirectToContentItem)
-		}
-		if config.Routes.Custom != nil {
-			for templateName, routePath := range config.Routes.Custom {
-				if strings.HasSuffix(templateName, "_multilang") {
-					continue
-				}
-				if strings.HasSuffix(templateName, "_pagination") {
-					continue
-				}
-				tName := templateName
-				paginationRoute, isCustomPaginationTemplate := config.Routes.Custom[tName+"_pagination"]
-				_, isCustomMultilangTemplate := config.Routes.Custom[tName+"_multilang"]
-				if config.General.MultiLanguage && (strings.Contains(routePath, "{lang}") || isCustomMultilangTemplate) {
-					handlers.LangHandlers(hr, fixPageAndIdRoute(routePath), config, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-						ctx := context.WithValue(r.Context(), types.ContextKeyCustomTemplateName, tName)
-						middlewares.BadBotMiddleware(handlers.Custom).ServeHTTP(w, r.WithContext(ctx))
-					}))
-					if isCustomPaginationTemplate && paginationRoute != "" && paginationRoute != "-" {
-						handlers.LangHandlers(hr, fixPageAndIdRoute(paginationRoute), config, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-							ctx := context.WithValue(r.Context(), types.ContextKeyCustomTemplateName, tName)
-							middlewares.BadBotMiddleware(handlers.Custom).ServeHTTP(w, r.WithContext(ctx))
-						}))
-					}
+
+		// 1. Create Main Router (Standard/Shared)
+		sr.mainHandler = setupRouter(configPath, m, "")
+
+		// 2. Identify Dedicated Domains
+		dedicatedDomains := make(map[string]string) // Domain -> Lang
+		for lang, raw := range config.LanguageDomains {
+			target, ok := internal.ParseLanguageDomainTarget(raw)
+			if ok && target.IsDedicated {
+				if existingLang, exists := dedicatedDomains[target.NormalizedHost]; exists {
+					log.Printf("Error: Domain %s is marked dedicated for multiple languages (%s, %s). Using %s.", target.NormalizedHost, existingLang, lang, existingLang)
 				} else {
-					hr.Handle(fixPageAndIdRoute(routePath), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-						ctx := context.WithValue(r.Context(), types.ContextKeyCustomTemplateName, tName)
-						middlewares.BadBotMiddleware(handlers.Custom).ServeHTTP(w, r.WithContext(ctx))
-					}))
-					if isCustomPaginationTemplate && paginationRoute != "" && paginationRoute != "-" {
-						hr.Handle(fixPageAndIdRoute(paginationRoute), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-							ctx := context.WithValue(r.Context(), types.ContextKeyCustomTemplateName, tName)
-							middlewares.BadBotMiddleware(handlers.Custom).ServeHTTP(w, r.WithContext(ctx))
-						}))
-					}
+					dedicatedDomains[target.NormalizedHost] = lang
 				}
 			}
 		}
-		if config.General.ToplistDataUrl == "" {
-			config.General.ToplistDataUrl = internal.Config.General.ToplistDataUrl
+
+		// 3. Create Dedicated Routers
+		for domain, lang := range dedicatedDomains {
+			sr.dedicatedHandlers[domain] = setupRouter(configPath, m, lang)
 		}
-		if config.General.ToplistDataUrl != "" {
-			hr.Handle(config.General.ToplistDataUrl, middlewares.BadBotMiddleware(handlers.ToplistData))
-		}
-		if config.Sitemap.Route != "" {
-			hr.Handle(config.Sitemap.Route, handlers.Sitemap)
-		}
-		blackholeRoute := internal.Config.General.DefaultBlackholeRoute
-		if config.Routes.Blackhole != "" {
-			blackholeRoute = config.Routes.Blackhole
-		}
-		if blackholeRoute != "" && blackholeRoute != "-" {
-			lo.ForEach(strings.Split(blackholeRoute, ","), func(s string, i int) {
-				route := strings.TrimSpace(s)
-				hr.Handle(route, handlers.Blackhole)
-			})
-		}
-		hr.NotFound(handlers.Handle404)
-		//hr.Handle("/*", handlers.Handle404)
-		h.handler = hr
-		primaryRoutersMu.Lock()
-		primaryRouters[configPath] = &h
-		primaryRoutersMu.Unlock()
+
+		siteRoutersMu.Lock()
+		routers[configPath] = sr
+		siteRoutersMu.Unlock()
 	}
 
-	// Initial build: publish hosts map once, then allow hot rebuilds on config reload.
+	// Initial build
 	rebuildHosts()
 	initialized.Store(true)
 
@@ -461,9 +512,9 @@ func InitRouter() http.Handler {
 	}
 	r.Mount("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		normalizedHost := normalizeHostHeader(r.Host)
-		hostsMap := hosts.Load().(map[string]*hostRouter)
-		host := hostsMap[normalizedHost]
-		if host == nil {
+		hostsMap := hosts.Load().(map[string]http.Handler)
+		handler := hostsMap[normalizedHost]
+		if handler == nil {
 			http.NotFound(w, r)
 			return
 		}
@@ -483,7 +534,7 @@ func InitRouter() http.Handler {
 			ip = "89.23.44.10"
 		}
 		r = r.WithContext(context.WithValue(r.Context(), types.ContextKeyIp, ip))
-		host.handler.ServeHTTP(w, r)
+		handler.ServeHTTP(w, r)
 	}))
 	if os.Getenv("GO_ENV") == "debug" {
 		r.Mount("/_debug", middleware.Profiler())

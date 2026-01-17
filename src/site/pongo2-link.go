@@ -100,12 +100,27 @@ func (node *tagLinkNode) Execute(ctx *pongo2.ExecutionContext, writer pongo2.Tem
 	}
 	if d, ok := config.LanguageDomains[lang]; ok && d != "" {
 		// target language has its own domain -> force absolute to that domain
-		hostName = d
+		if target, ok := internal.ParseLanguageDomainTarget(d); ok {
+			hostName = target.Host
+			if target.IsDedicated {
+				args = append(args, "is_dedicated", true)
+			}
+		} else {
+			hostName = d
+		}
 		args = append(args, "full_url", true)
 	} else if def, ok := internal.GetDefaultLanguageDomainValue(config); ok && def != "" && hostName != def {
 		// target language has no dedicated domain, but current host is not default ->
 		// force absolute to default domain
 		hostName = def
+		args = append(args, "full_url", true)
+	} else if def, ok := internal.GetDefaultLanguageDomainValue(config); ok && def == hostName {
+		// We are on the default domain, do nothing (prevent fallback to config.Hostname which might be just dir name)
+	} else if config.Hostname != "" && hostName != config.Hostname {
+		// target language has no specific domain, and no explicit default domain,
+		// but we are on a different host (e.g. dedicated subdomain).
+		// Fallback to main hostname.
+		hostName = config.Hostname
 		args = append(args, "full_url", true)
 	}
 	if what == "current" {

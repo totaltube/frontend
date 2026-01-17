@@ -12,6 +12,7 @@ type LanguageDomainTarget struct {
 	Host           string
 	Path           string
 	NormalizedHost string
+	IsDedicated    bool
 }
 
 func NormalizeHost(hostName string) string {
@@ -48,6 +49,11 @@ func ParseLanguageDomainTarget(raw string) (*LanguageDomainTarget, bool) {
 	if raw == "" {
 		return nil, false
 	}
+	isDedicated := false
+	if strings.HasSuffix(strings.ToLower(raw), ":dedicated") {
+		isDedicated = true
+		raw = raw[:len(raw)-len(":dedicated")]
+	}
 	parsed, err := url.Parse(raw)
 	if err != nil || parsed.Host == "" {
 		parsed, err = url.Parse("https://" + raw)
@@ -56,14 +62,15 @@ func ParseLanguageDomainTarget(raw string) (*LanguageDomainTarget, bool) {
 		}
 	}
 	target := &LanguageDomainTarget{
-		Scheme: "https://",
-		Path:   "/",
+		Scheme:      "https://",
+		Path:        "/",
+		IsDedicated: isDedicated,
 	}
 	if parsed.Scheme != "" {
 		target.Scheme = parsed.Scheme + "://"
 	}
 	if parsed.Hostname() != "" {
-		target.Host = parsed.Hostname()
+		target.Host = strings.ToLower(parsed.Hostname())
 	} else {
 		target.Host = NormalizeHost(raw)
 	}

@@ -51,7 +51,7 @@ var Sitemap = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			}
 			route := urlSet.CreateElement("url")
 			route.CreateElement("loc").
-				CreateText("https://" + config.Hostname + link)
+				CreateText("https://" + hostName + link)
 			if config.General.MultiLanguage {
 				selfAlt := route.CreateElement("xhtml:link")
 				selfAlt.CreateAttr("rel", "alternate")
@@ -66,15 +66,20 @@ var Sitemap = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 						continue
 					}
 					var hostname = config.Hostname
+					var isDedicated = false
 					if d, ok := config.LanguageDomains[lang.Id]; ok && d != "" {
-						matches := urlRegex.FindStringSubmatch(d)
-						if len(matches) > 2 {
-							hostname = matches[2]
+						if target, ok := internal.ParseLanguageDomainTarget(d); ok {
+							hostname = target.Host
+							isDedicated = target.IsDedicated
 						} else {
 							hostname = d
 						}
 					}
-					altLink := site.GetLink(uri, config, hostName, lang.Id, true)
+					var args = []interface{}{true}
+					if isDedicated {
+						args = append(args, "is_dedicated", true)
+					}
+					altLink := site.GetLink(uri, config, hostName, lang.Id, true, args...)
 					if altLink != link {
 						alt := route.CreateElement("xhtml:link")
 						alt.CreateAttr("rel", "alternate")
@@ -114,7 +119,7 @@ var Sitemap = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				}
 				for _, item := range items[start:end] {
 					route := urlSet.CreateElement("url")
-					route.CreateElement("loc").CreateText("https://" + config.Hostname + site.GetLink("category", config, hostName, config.General.DefaultLanguage, false, "slug", item.Slug, "id", item.Id))
+					route.CreateElement("loc").CreateText("https://" + hostName + site.GetLink("category", config, hostName, config.General.DefaultLanguage, false, "slug", item.Slug, "id", item.Id))
 					if config.General.MultiLanguage {
 						selfAlt := route.CreateElement("xhtml:link")
 						selfAlt.CreateAttr("rel", "alternate")
@@ -132,10 +137,20 @@ var Sitemap = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 							alt.CreateAttr("rel", "alternate")
 							alt.CreateAttr("hreflang", lang.Id)
 							var hostname = config.Hostname
+							var isDedicated = false
 							if d, ok := config.LanguageDomains[lang.Id]; ok && d != "" {
-								hostname = d
+								if target, ok := internal.ParseLanguageDomainTarget(d); ok {
+									hostname = target.Host
+									isDedicated = target.IsDedicated
+								} else {
+									hostname = d
+								}
 							}
-							alt.CreateAttr("href", "https://"+hostname+site.GetLink("category", config, hostName, lang.Id, true, "slug", item.Slug, "id", item.Id))
+							var args = []interface{}{"slug", item.Slug, "id", item.Id}
+							if isDedicated {
+								args = append(args, "is_dedicated", true)
+							}
+							alt.CreateAttr("href", "https://"+hostname+site.GetLink("category", config, hostName, lang.Id, true, args...))
 						}
 					}
 					route.CreateElement("lastmod").CreateText(time.Now().UTC().Format(time.DateOnly))
@@ -175,7 +190,7 @@ var Sitemap = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				}
 				for _, item := range items[start:end] {
 					route := urlSet.CreateElement("url")
-					route.CreateElement("loc").CreateText("https://" + config.Hostname + site.GetLink("model", config, hostName, config.General.DefaultLanguage, false, "slug", item.Slug, "id", item.Id))
+					route.CreateElement("loc").CreateText("https://" + hostName + site.GetLink("model", config, hostName, config.General.DefaultLanguage, false, "slug", item.Slug, "id", item.Id))
 					if config.General.MultiLanguage {
 						selfAlt := route.CreateElement("xhtml:link")
 						selfAlt.CreateAttr("rel", "alternate")
@@ -190,13 +205,23 @@ var Sitemap = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 								continue
 							}
 							var hostname = config.Hostname
+							var isDedicated = false
 							if d, ok := config.LanguageDomains[lang.Id]; ok && d != "" {
-								hostname = d
+								if target, ok := internal.ParseLanguageDomainTarget(d); ok {
+									hostname = target.Host
+									isDedicated = target.IsDedicated
+								} else {
+									hostname = d
+								}
 							}
 							alt := route.CreateElement("xhtml:link")
 							alt.CreateAttr("rel", "alternate")
 							alt.CreateAttr("hreflang", lang.Id)
-							alt.CreateAttr("href", "https://"+hostname+site.GetLink("model", config, hostName, lang.Id, true, "slug", item.Slug, "id", item.Id))
+							var args = []interface{}{"slug", item.Slug, "id", item.Id}
+							if isDedicated {
+								args = append(args, "is_dedicated", true)
+							}
+							alt.CreateAttr("href", "https://"+hostname+site.GetLink("model", config, hostName, lang.Id, true, args...))
 						}
 					}
 					route.CreateElement("lastmod").CreateText(time.Now().UTC().Format(time.DateOnly))
@@ -236,7 +261,7 @@ var Sitemap = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				}
 				for _, item := range items[start:end] {
 					route := urlSet.CreateElement("url")
-					route.CreateElement("loc").CreateText("https://" + config.Hostname + site.GetLink("channel", config, hostName, config.General.DefaultLanguage, false, "slug", item.Slug, "id", item.Id))
+					route.CreateElement("loc").CreateText("https://" + hostName + site.GetLink("channel", config, hostName, config.General.DefaultLanguage, false, "slug", item.Slug, "id", item.Id))
 					if config.General.MultiLanguage {
 						selfAlt := route.CreateElement("xhtml:link")
 						selfAlt.CreateAttr("rel", "alternate")
@@ -251,13 +276,23 @@ var Sitemap = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 								continue
 							}
 							var hostname = config.Hostname
+							var isDedicated = false
 							if d, ok := config.LanguageDomains[lang.Id]; ok && d != "" {
-								hostname = d
+								if target, ok := internal.ParseLanguageDomainTarget(d); ok {
+									hostname = target.Host
+									isDedicated = target.IsDedicated
+								} else {
+									hostname = d
+								}
 							}
 							alt := route.CreateElement("xhtml:link")
 							alt.CreateAttr("rel", "alternate")
 							alt.CreateAttr("hreflang", lang.Id)
-							alt.CreateAttr("href", "https://"+hostname+site.GetLink("channel", config, hostName, lang.Id, true, "slug", item.Slug, "id", item.Id))
+							var args = []interface{}{"slug", item.Slug, "id", item.Id}
+							if isDedicated {
+								args = append(args, "is_dedicated", true)
+							}
+							alt.CreateAttr("href", "https://"+hostname+site.GetLink("channel", config, hostName, lang.Id, true, args...))
 						}
 					}
 					route.CreateElement("lastmod").CreateText(time.Now().UTC().Format(time.DateOnly))
@@ -319,7 +354,7 @@ var Sitemap = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				route := urlSet.CreateElement("url")
-				route.CreateElement("loc").CreateText("https://" + config.Hostname + site.GetLink(
+				route.CreateElement("loc").CreateText("https://" + hostName + site.GetLink(
 					"content_item", config, hostName, config.General.DefaultLanguage, false,
 					"slug", item.Slug, "id", item.Id, "categories", item.Categories))
 				if config.General.MultiLanguage {
@@ -340,15 +375,24 @@ var Sitemap = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 							continue
 						}
 						var hostname = config.Hostname
+						var isDedicated = false
 						if d, ok := config.LanguageDomains[lang.Id]; ok && d != "" {
-							hostname = d
+							if target, ok := internal.ParseLanguageDomainTarget(d); ok {
+								hostname = target.Host
+								isDedicated = target.IsDedicated
+							} else {
+								hostname = d
+							}
 						}
 						alt := route.CreateElement("xhtml:link")
 						alt.CreateAttr("rel", "alternate")
 						alt.CreateAttr("hreflang", lang.Id)
+						var args = []interface{}{"slug", item.Slug, "id", item.Id, "categories", item.Categories}
+						if isDedicated {
+							args = append(args, "is_dedicated", true)
+						}
 						alt.CreateAttr("href", "https://"+hostname+site.GetLink(
-							"content_item", config, hostName, lang.Id, true,
-							"slug", item.Slug, "id", item.Id, "categories", item.Categories))
+							"content_item", config, hostName, lang.Id, true, args...))
 					}
 				}
 				route.CreateElement("lastmod").CreateText(time.Now().UTC().Format(time.DateOnly))
@@ -405,7 +449,23 @@ var Sitemap = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				}
 				for _, item := range results[start:end] {
 					route := urlSet.CreateElement("url")
-					route.CreateElement("loc").CreateText("https://" + config.Hostname + site.GetLink("search", config, hostName, lang, false, "query", item.Message))
+
+					var hostname = config.Hostname
+					var isDedicated = false
+					if d, ok := config.LanguageDomains[lang]; ok && d != "" {
+						if target, ok := internal.ParseLanguageDomainTarget(d); ok {
+							hostname = target.Host
+							isDedicated = target.IsDedicated
+						} else {
+							hostname = d
+						}
+					}
+					var args = []interface{}{"query", item.Message}
+					if isDedicated {
+						args = append(args, "is_dedicated", true)
+					}
+					route.CreateElement("loc").CreateText("https://" + hostname + site.GetLink("search", config, hostName, lang, false, args...))
+
 					route.CreateElement("lastmod").CreateText(time.Now().UTC().Format(time.DateOnly))
 					route.CreateElement("changefreq").CreateText("hourly")
 					route.CreateElement("priority").CreateText("0.6")
@@ -421,7 +481,7 @@ var Sitemap = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sitemapIndex := doc.CreateElement("sitemapindex")
 		sitemapIndex.CreateAttr("xmlns", `http://www.sitemaps.org/schemas/sitemap/0.9`)
 		main := sitemapIndex.CreateElement("sitemap")
-		main.CreateElement("loc").CreateText("https://" + config.Hostname + config.Sitemap.Route + "?type=main")
+		main.CreateElement("loc").CreateText("https://" + hostName + config.Sitemap.Route + "?type=main")
 		main.CreateElement("lastmod").CreateText(currentDate)
 		if config.Sitemap.CategoriesAmount > 0 && config.Routes.Category != "" && config.Routes.Category != "-" {
 			pages := (config.Sitemap.CategoriesAmount + config.Sitemap.MaxLinks - 1) / config.Sitemap.MaxLinks
@@ -432,7 +492,7 @@ var Sitemap = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					pageStr = fmt.Sprintf("&page=%d", i+1)
 				}
 				categories.CreateElement("loc").CreateText(
-					fmt.Sprintf("https://%s%s?type=categories%s", config.Hostname, config.Sitemap.Route, pageStr),
+					fmt.Sprintf("https://%s%s?type=categories%s", hostName, config.Sitemap.Route, pageStr),
 				)
 				categories.CreateElement("lastmod").CreateText(currentDate)
 			}
@@ -446,7 +506,7 @@ var Sitemap = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					pageStr = fmt.Sprintf("&page=%d", i+1)
 				}
 				models.CreateElement("loc").CreateText(
-					fmt.Sprintf("https://%s%s?type=models%s", config.Hostname, config.Sitemap.Route, pageStr),
+					fmt.Sprintf("https://%s%s?type=models%s", hostName, config.Sitemap.Route, pageStr),
 				)
 				models.CreateElement("lastmod").CreateText(currentDate)
 			}
@@ -460,7 +520,7 @@ var Sitemap = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					pageStr = fmt.Sprintf("&page=%d", i+1)
 				}
 				channels.CreateElement("loc").CreateText(
-					fmt.Sprintf("https://%s%s?type=channels%s", config.Hostname, config.Sitemap.Route, pageStr),
+					fmt.Sprintf("https://%s%s?type=channels%s", hostName, config.Sitemap.Route, pageStr),
 				)
 				channels.CreateElement("lastmod").CreateText(currentDate)
 			}
@@ -474,7 +534,7 @@ var Sitemap = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					pageStr = fmt.Sprintf("&page=%d", i+1)
 				}
 				videos.CreateElement("loc").CreateText(
-					fmt.Sprintf("https://%s%s?type=videos%s", config.Hostname, config.Sitemap.Route, pageStr),
+					fmt.Sprintf("https://%s%s?type=videos%s", hostName, config.Sitemap.Route, pageStr),
 				)
 				videos.CreateElement("lastmod").CreateText(currentDate)
 			}
@@ -488,6 +548,14 @@ var Sitemap = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			}
 			pages := (config.Sitemap.SearchesAmount + config.Sitemap.MaxLinks - 1) / config.Sitemap.MaxLinks
 			for _, lang := range langs {
+				var hostname = config.Hostname
+				if d, ok := config.LanguageDomains[lang]; ok && d != "" {
+					if target, ok := internal.ParseLanguageDomainTarget(d); ok {
+						hostname = target.Host
+					} else {
+						hostname = d
+					}
+				}
 				for i := int64(0); i < pages; i++ {
 					searches := sitemapIndex.CreateElement("sitemap")
 					pageStr := ""
@@ -495,7 +563,7 @@ var Sitemap = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 						pageStr = fmt.Sprintf("&page=%d", i+1)
 					}
 					searches.CreateElement("loc").CreateText(
-						fmt.Sprintf("https://%s%s?type=searches&lang=%s%s", config.Hostname, config.Sitemap.Route, url.QueryEscape(lang), pageStr),
+						fmt.Sprintf("https://%s%s?type=searches&lang=%s%s", hostname, config.Sitemap.Route, url.QueryEscape(lang), pageStr),
 					)
 					searches.CreateElement("lastmod").CreateText(currentDate)
 				}

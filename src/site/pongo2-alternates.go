@@ -23,7 +23,11 @@ func (node *tagAlternatesNode) Execute(ctx *pongo2.ExecutionContext, writer pong
 	canonicalUrl := strings.TrimSuffix(config.General.CanonicalUrl, "/")
 	defaultDomain, hasDefaultDomain := internal.GetDefaultLanguageDomainValue(config)
 	if canonicalUrl == "" {
-		canonicalUrl = "https://" + hostName
+		if config.Hostname != "" {
+			canonicalUrl = "https://" + config.Hostname
+		} else {
+			canonicalUrl = "https://" + hostName
+		}
 		if hasDefaultDomain {
 			canonicalUrl = "https://" + defaultDomain
 		}
@@ -58,7 +62,11 @@ func (node *tagAlternatesNode) Execute(ctx *pongo2.ExecutionContext, writer pong
 	for _, l := range languages {
 		canonical := canonicalUrl
 		if d, ok := config.LanguageDomains[l.Id]; ok {
-			canonical = "https://" + d
+			if target, ok := internal.ParseLanguageDomainTarget(d); ok {
+				canonical = "https://" + target.Host
+			} else {
+				canonical = "https://" + d
+			}
 		}
 		includePagination := true
 		if config.General.CanonicalNoPagination != nil && *config.General.CanonicalNoPagination {

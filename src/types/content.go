@@ -14,16 +14,17 @@ import (
 )
 
 const (
-	ContentTypeVideoEmbed = "video-embed"
-	ContentTypeVideoLink  = "video-link"
-	ContentTypeVideo      = "video"
-	ContentTypeGallery    = "gallery"
-	ContentTypeLink       = "link"
-	ContentTypeContent    = "content" // All types of content, not taxonomies
-	ContentTypeCategory   = "category"
-	ContentTypeChannel    = "channel"
-	ContentTypeModel      = "model"
-	ContentTypeUniversal  = "universal"
+	ContentTypeVideoEmbed   = "video-embed"
+	ContentTypeVideoLink    = "video-link"
+	ContentTypeVideoHotlink = "video-hotlink"
+	ContentTypeVideo        = "video"
+	ContentTypeGallery      = "gallery"
+	ContentTypeLink         = "link"
+	ContentTypeContent      = "content" // All types of content, not taxonomies
+	ContentTypeCategory     = "category"
+	ContentTypeChannel      = "channel"
+	ContentTypeModel        = "model"
+	ContentTypeUniversal    = "universal"
 )
 
 type Size struct {
@@ -287,6 +288,54 @@ func (c ContentItemResult) HasCustomField(name string) bool {
 	}
 	_, ok := c.CustomData[name]
 	return ok
+}
+
+type VideoHotlinkInfo struct {
+	Size   Size   `json:"size"`
+	Link   string `json:"link"`
+	Poster string `json:"poster"`
+}
+
+func (c ContentItemResult) GetVideoHotlinkInfo() *VideoHotlinkInfo {
+	if c.Type != ContentTypeVideoHotlink || c.Content == nil {
+		return nil
+	}
+	var videoHotlinkInfo VideoHotlinkInfo
+	err := json.Unmarshal([]byte(*c.Content), &videoHotlinkInfo)
+	if err != nil {
+		videoHotlinkInfo.Link = *c.Content
+		videoHotlinkInfo.Size = Size{Width: 1920, Height: 1080}
+		videoHotlinkInfo.Poster = ""
+	}
+	return &videoHotlinkInfo
+}
+func (c ContentItemResult) GetVideoWidth() int {
+	videoHotlinkInfo := c.GetVideoHotlinkInfo()
+	if videoHotlinkInfo == nil {
+		return 1920
+	}
+	return int(videoHotlinkInfo.Size.Width)
+}
+func (c ContentItemResult) GetVideoHeight() int {
+	videoHotlinkInfo := c.GetVideoHotlinkInfo()
+	if videoHotlinkInfo == nil {
+		return 1080
+	}
+	return int(videoHotlinkInfo.Size.Height)
+}
+func (c ContentItemResult) GetVideoPoster() string {
+	videoHotlinkInfo := c.GetVideoHotlinkInfo()
+	if videoHotlinkInfo == nil {
+		return ""
+	}
+	return videoHotlinkInfo.Poster
+}
+func (c ContentItemResult) GetVideoLink() string {
+	videoHotlinkInfo := c.GetVideoHotlinkInfo()
+	if videoHotlinkInfo == nil {
+		return ""
+	}
+	return videoHotlinkInfo.Link
 }
 
 func (c ContentItemResult) CustomField(name string) interface{} {
@@ -603,6 +652,47 @@ func (c ContentItemResult) MainCategorySlug(defaultName ...string) string {
 		return def
 	}
 	return c.Categories[0].Slug
+}
+
+func (c ContentResult) GetVideoHotlinkInfo() *VideoHotlinkInfo {
+	if c.Type != ContentTypeVideoHotlink || c.Content == nil {
+		return nil
+	}
+	var videoHotlinkInfo VideoHotlinkInfo
+	err := json.Unmarshal([]byte(*c.Content), &videoHotlinkInfo)
+	if err != nil {
+		return nil
+	}
+	return &videoHotlinkInfo
+}
+func (c ContentResult) GetVideoWidth() int {
+	videoHotlinkInfo := c.GetVideoHotlinkInfo()
+	if videoHotlinkInfo == nil {
+		return 1920
+	}
+	return int(videoHotlinkInfo.Size.Width)
+}
+func (c ContentResult) GetVideoHeight() int {
+	videoHotlinkInfo := c.GetVideoHotlinkInfo()
+	if videoHotlinkInfo == nil {
+		return 1080
+	}
+	return int(videoHotlinkInfo.Size.Height)
+}
+func (c ContentResult) GetVideoPoster() string {
+	videoHotlinkInfo := c.GetVideoHotlinkInfo()
+	if videoHotlinkInfo == nil {
+		return ""
+	}
+	return videoHotlinkInfo.Poster
+}
+
+func (c ContentResult) GetVideoLink() string {
+	videoHotlinkInfo := c.GetVideoHotlinkInfo()
+	if videoHotlinkInfo == nil {
+		return ""
+	}
+	return videoHotlinkInfo.Link
 }
 
 func (c ContentResult) HasCustomField(name string) bool {

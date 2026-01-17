@@ -52,6 +52,12 @@ This type represents an individual content item with the following fields:
 * `CustomField(fieldName string)` any - returns the value of the specified custom field or null
 * `HasCustomTranslation(key string)` boolean - checks if a custom translation exists for the given key
 * `CustomTranslation(key string)` string - returns the custom translation for the given key
+* `GetVideoHotlinkInfo()` [VideoHotlinkInfo](#videohotlinkinfo) - returns hotlink video information for `video-hotlink` content type
+* `GetVideoWidth()` integer - returns video width
+* `GetVideoHeight()` integer - returns video height
+* `GetVideoPoster()` string - returns hotlink video poster URL
+* `GetVideoLink()` string - returns hotlink video direct link
+* `GetVideoPreview(formatName? string, previewType? string)` string - returns video preview URL
 
 
 ### ThumbFormat
@@ -63,11 +69,19 @@ This type contains information about a thumbnail format:
 * `Type` string - thumbnail image format (`"png"`, `"jpg"`, `"webp"`)
 * `Retina` boolean - indicates if high-resolution "retina" versions are available
 
+### ContentGalleryInfo
+This type provides information about a gallery format:
+* `Name` string - format name
+* `Type` string - image format (`"jpg"`, `"webp"`, or `"png"`)
+* `Items` array of [Size](#size) - full-size image dimensions
+* `PreviewItems` array of [Size](#size) - preview image dimensions
+
 ### ContentItemResult
 This type extends [ContentResult](#contentresult) with additional fields for individual content items:
 * `Related` array of [ContentResult](#contentresult) - collection of related content items
 
 **Additional Methods:**
+* `GalleryInfo(galleryFormat? string)` [ContentGalleryInfo](#contentgalleryinfo) - returns gallery format information
 * `GalleryFormats()` array of strings - returns all available gallery format names for gallery-type content
 * `GalleryImages(galleryFormat? string)` array of [GalleryImageInfo](#galleryimageinfo) - returns gallery image information for rendering
 * `VideoInfo(videoFormat? string)` [ContentVideoInfo](#contentvideoinfo) - returns video format information
@@ -136,6 +150,12 @@ This type provides video format information:
 * `TimelineSize` [Size](#size) - timeline image dimensions
 * `TimelineFrames` integer - number of timeline frames
 * `Duration` float - video duration in seconds
+
+### VideoHotlinkInfo
+This type provides information for hotlinked video content:
+* `Size` [Size](#size) - video dimensions
+* `Link` string - direct video link
+* `Poster` string - video poster URL
 
 ### CategoryResults
 This type is returned when fetching categories:

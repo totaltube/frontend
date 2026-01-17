@@ -63,12 +63,31 @@ func (node *tagSitemapAlternatesNode) Execute(ctx *pongo2.ExecutionContext, writ
 		}
 		// Prefer language-specific domain if configured
 		langHost := hostName
+		isDedicated := false
 		if d, ok := config.LanguageDomains[lang.Id]; ok && d != "" {
-			if httpRegex.MatchString(d) {
-				langHost = extractDomain(d)
+			if target, ok := internal.ParseLanguageDomainTarget(d); ok {
+				langHost = target.Host
+				isDedicated = target.IsDedicated
 			} else {
 				langHost = d
 			}
+		} else {
+			// Fallback: if we are on a dedicated subdomain (hostName != config.Hostname),
+			// and this language has no specific domain, point to main config.Hostname.
+			// Similar to pongo2-alternates.go logic.
+			if config.Hostname != "" && hostName != config.Hostname && langHost == hostName {
+				langHost = config.Hostname
+			}
+		}
+
+		args := []interface{}{
+			"slug", contentItem.Slug,
+			"id", contentItem.Id,
+			"categories", contentItem.Categories,
+			"full_url", true,
+		}
+		if isDedicated {
+			args = append(args, "is_dedicated", true)
 		}
 		href := GetLink(
 			"content_item",
@@ -76,10 +95,7 @@ func (node *tagSitemapAlternatesNode) Execute(ctx *pongo2.ExecutionContext, writ
 			langHost,
 			lang.Id,
 			true,
-			"slug", contentItem.Slug,
-			"id", contentItem.Id,
-			"categories", contentItem.Categories,
-			"full_url", true,
+			args...,
 		)
 		if href == "" {
 			continue

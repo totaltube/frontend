@@ -42,9 +42,13 @@ func GetLink(route string, config *types.Config, host string, langId string, cha
 	}
 	var isCustomRoute = false
 	var isFullUrl = false
+	var isDedicated = false
 	for {
 		if fullUrl, index, ok := lo.FindIndexOf(params, func(p linkParam) bool { return p.Type == "full_url" }); ok {
 			isFullUrl, _ = strconv.ParseBool(fmt.Sprintf("%v", fullUrl.Value))
+			params = fastRemove(params, index)
+		} else if dedicated, index, ok := lo.FindIndexOf(params, func(p linkParam) bool { return p.Type == "is_dedicated" }); ok {
+			isDedicated, _ = strconv.ParseBool(fmt.Sprintf("%v", dedicated.Value))
 			params = fastRemove(params, index)
 		} else {
 			break
@@ -284,7 +288,7 @@ func GetLink(route string, config *types.Config, host string, langId string, cha
 		} else {
 			link = route
 		}
-		if multiLanguage {
+		if multiLanguage && !isDedicated {
 			if isCustomRoute {
 				if r, ok := config.Routes.Custom[route+"_multilang"]; ok {
 					langTemplate = r
@@ -292,6 +296,7 @@ func GetLink(route string, config *types.Config, host string, langId string, cha
 			}
 			link = strings.ReplaceAll(link, "{lang}", langId)
 		}
+
 		link, _ = paramRegex.ReplaceFunc(link, func(match regexp2.Match) string {
 			if param, index, ok := lo.FindIndexOf(params, func(p linkParam) bool { return p.Type == match.Groups()[1].String() }); ok {
 				params = fastRemove(params, index)
@@ -304,11 +309,19 @@ func GetLink(route string, config *types.Config, host string, langId string, cha
 		link = ""
 		return
 	}
-	if multiLanguage && !httpRegex.MatchString(link) &&
+	if multiLanguage && !httpRegex.MatchString(link) && !isDedicated &&
 		(langId != config.General.DefaultLanguage || !config.General.NoRedirectDefaultLanguage || changeLangLink) {
 		link = strings.ReplaceAll(langTemplate, "{route}", link)
 		link = strings.ReplaceAll(link, "{lang}", langId)
 	}
+	if isDedicated {
+		link = strings.ReplaceAll(link, "{lang}", "")
+		if strings.HasPrefix(link, "//") {
+			link = "/" + strings.TrimPrefix(link, "//")
+		}
+		link = strings.ReplaceAll(link, "//", "/")
+	}
+
 	if strings.Contains(link, "{page}") {
 		link = strings.ReplaceAll(link, "{page}", fmt.Sprintf("%d", pageNum))
 		_, index, ok := lo.FindIndexOf(params, func(p linkParam) bool { return p.Type == "page" })
