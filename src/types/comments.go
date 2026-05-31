@@ -1,42 +1,50 @@
 package types
 
-import "time"
-
-// Comment - top level comment to content
+// Comment - matching Minion's internal mtypes.Comment
 type Comment struct {
-	CommentId int64          `json:"comment_id"`
-	Text      string         `json:"text"`
-	Created   time.Time      `json:"created"`
-	Updated   time.Time      `json:"updated"`
-	Likes     int32          `json:"likes,omitempty"`
-	Dislikes  int32          `json:"dislikes,omitempty"`
-	UserId    int32          `json:"user_id"`
-	Username  string         `json:"username"`
-	UserIp    string         `json:"user_ip"`
-	Language  string         `json:"language,omitempty"`
-	Replies   []ReplyComment `json:"replies"`
+	ID             int64  `json:"id"`
+	Rid            int64  `json:"rid"`
+	Nick           string `json:"nick"`
+	ContentMarked  string `json:"content_marked"`
+	Date           string `json:"date"`
+	EmailEncrypted string `json:"email_encrypted"`
+	Link           string `json:"link"`
+	UA             string `json:"ua"`
+	IsCollapsed    bool   `json:"is_collapsed"`
+	IsPending      bool   `json:"is_pending"`
+	IsPinned       bool   `json:"is_pinned"`
+	IsAllowReply   bool   `json:"is_allow_reply"`
+	IsVerified     bool   `json:"is_verified"`
+	BadgeName      string `json:"badge_name"`
+	BadgeColor     string `json:"badge_color"`
+	IPRegion       string `json:"ip_region,omitempty"`
+	Visible        bool   `json:"visible"`
+	VoteUp         int    `json:"vote_up"`
+	VoteDown       int    `json:"vote_down"`
+	PageKey        string `json:"page_key"`
+	PageURL        string `json:"page_url"`
+	SiteName       string `json:"site_name"`
+	Path           string `json:"path"`
+	Avatar         string `json:"avatar"`
+	ReplyCount     int    `json:"reply_count"`
+	LastReplyAt    string `json:"last_reply_at,omitempty"`
 }
-
-// ReplyComment - reply to comment
-type ReplyComment struct {
-	CommentId        int64     `json:"comment_id"`
-	ReplyToCommentId int64     `json:"reply_to_comment_id"`
-	ReplyToUserId    int32     `json:"reply_to_user_id"`
-	ReplyToUsername  string    `json:"reply_to_username"`
-	UserId           int32     `json:"user_id"`
-	Username         string    `json:"username"`
-	UserIp           string    `json:"user_ip"`
-	Text             string    `json:"text"`
-	Created          time.Time `json:"created"`
-	Likes            int32     `json:"likes,omitempty"`
-	Dislikes         int32     `json:"dislikes,omitempty"`
-	Language         string    `json:"language,omitempty"`
+type CommentPage struct {
+	ID        uint   `json:"id"`
+	AdminOnly bool   `json:"admin_only"`
+	Key       string `json:"key"`
+	URL       string `json:"url"`
+	Title     string `json:"title"`
+	SiteName  string `json:"site_name"`
+	VoteUp    int    `json:"vote_up"`
+	VoteDown  int    `json:"vote_down"`
+	PV        int    `json:"pv"`
+	Date      string `json:"date"`
 }
 
 type CommentsResult struct {
-	Items []Comment `json:"items"`
-	Total    int64     `json:"total"`
-}
-type ReplyCommentsResult struct {
-	Items []ReplyComment `json:"items"`
+	Comments   []Comment    `json:"comments"`
+	Count      int64        `json:"count"`
+	RootsCount int64        `json:"roots_count"`
+	Page       *CommentPage `json:"page,omitempty"`
 }

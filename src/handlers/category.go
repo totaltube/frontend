@@ -72,7 +72,7 @@ var Category = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			case config.Params.CountPosition:
 				rotationParams.Position, _ = strconv.ParseInt(param_parts[1], 10, 64)
 			case config.Params.RotationTrade:
-				useTrade = true
+				useTrade, _ = strconv.ParseBool(param_parts[1])
 			case config.Params.Skim:
 				rotationParams.Skim = param_parts[1]
 			}
@@ -140,8 +140,6 @@ var Category = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			cacheTtl = internal.Config.CacheTimeouts.CategoryPagination
 		}
 	}
-
-	userAgent := r.Header.Get("User-Agent")
 	pageTtl := 0 * time.Second
 	randomizeRatio := config.General.RandomizeRatio
 	if randomizeRatio < 0 {
@@ -190,7 +188,6 @@ var Category = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 						Timeframe:    sortByViewsTimeframe,
 						DurationGte:  durationFrom,
 						DurationLt:   durationTo,
-						UserAgent:    userAgent,
 						Amount:       amount,
 					})
 				}, nocache)
@@ -213,7 +210,7 @@ var Category = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				return ctx, err
 			}
 			if len(results.Items) == 0 && page > 1 {
-				return ctx, fmt.Errorf("not found")
+				return ctx, fmt.Errorf("gone")
 			}
 			if page == 1 && randomizeRatio > 0 {
 				helpers.RandomizeItems(results.Items, randomizeRatio)
@@ -228,6 +225,10 @@ var Category = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			return ctx, nil
 		}, w, r)
 	if err != nil {
+		if strings.Contains(err.Error(), "gone") || (page > 1 && strings.Contains(err.Error(), "not found")) {
+			RedirectToPage1(w, r, "category", "slug", categorySlug, "id", categoryId)
+			return
+		}
 		if strings.Contains(err.Error(), "not found") {
 			if strings.Contains(err.Error(), "not found") {
 				if categorySlug != "" && config.General.DeletedTaxonomiesToSearch || internal.Config.General.DeletedTaxonomiesToSearch {
@@ -255,8 +256,8 @@ var Category = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 	render.HTML(w, r, string(parsed))
 })
 
-func getCategoryFunc(config *types.Config, langId string) func(args ...interface{}) *types.CategoryResult {
-	return func(args ...interface{}) *types.CategoryResult {
+func getCategoryFunc(config *types.Config, langId string) func(args ...any) *types.CategoryResult {
+	return func(args ...any) *types.CategoryResult {
 		parsingName := true
 		var categoryId int64
 		var categorySlug string
@@ -290,8 +291,8 @@ func getCategoryFunc(config *types.Config, langId string) func(args ...interface
 		}
 	}
 }
-func getCategoryTopFunc(config *types.Config, langId string, groupId int64) func(args ...interface{}) *types.ContentResults {
-	return func(args ...interface{}) *types.ContentResults {
+func getCategoryTopFunc(config *types.Config, langId string, groupId int64) func(args ...any) *types.ContentResults {
+	return func(args ...any) *types.ContentResults {
 		parsingName := true
 		var categoryId int64
 		var categorySlug string

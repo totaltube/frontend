@@ -17,6 +17,7 @@ type (
 		Scss            ConfigScss                   `json:"-"`
 		Custom          map[string]string            `json:"-"`
 		Hostname        string                       `json:"-"`
+		SiteId          int32                        `json:"-"`
 	}
 	ConfigRelated struct {
 		TitleTranslated              *bool    `toml:"title_translated"`
@@ -34,14 +35,15 @@ type (
 		TagsBoost                    *float64 `toml:"tags_boost"`
 	}
 	ConfigSitemap struct {
-		Route            string   `toml:"route"`
-		AdditionalLinks  []string `toml:"additional_links"`
-		MaxLinks         int64    `toml:"max_links"` // max links for one sitemap file
-		CategoriesAmount int64    `toml:"categories_amount"`
-		ModelsAmount     int64    `toml:"models_amount"`
-		ChannelsAmount   int64    `toml:"channels_amount"`
-		SearchesAmount   int64    `toml:"searches_amount"`
-		LastVideosAmount int64    `toml:"last_videos_amount"`
+		Route             string   `toml:"route"`
+		AdditionalLinks   []string `toml:"additional_links"`
+		MaxLinks          int64    `toml:"max_links"` // max links for one sitemap file
+		CategoriesAmount  int64    `toml:"categories_amount"`
+		ModelsAmount      int64    `toml:"models_amount"`
+		ChannelsAmount    int64    `toml:"channels_amount"`
+		SearchesAmount    int64    `toml:"searches_amount"`
+		LastVideosAmount  int64    `toml:"last_videos_amount"`
+		StaticPagesAmount int64    `toml:"static_pages_amount"`
 	}
 	ConfigRoutes struct {
 		TopCategories           string `toml:"top_categories"`
@@ -66,6 +68,9 @@ type (
 		Channel                 string
 		ChannelPagination       string `toml:"channel_pagination"`
 		ContentItem             string `toml:"content_item"`
+		StaticPage              string `toml:"static_page"`
+		StaticPages             string `toml:"static_pages"`
+		StaticPagesPagination   string `toml:"static_pages_pagination"`
 		FakePlayer              string `toml:"fake_player"`
 		Out                     string
 		Dmca                    string
@@ -73,7 +78,6 @@ type (
 		LanguageTemplate        string            `toml:"language_template"`
 		Blackhole               string            `toml:"blackhole"`
 		Rating                  string            `toml:"rating"`
-		Comments                string            `toml:"comments"`
 		Custom                  map[string]string `toml:"custom"`
 		IdXorKey                int64             `toml:"id_xor_key"`
 	}
@@ -111,6 +115,7 @@ type (
 		Rotation               string `toml:"rotation"`
 		RotationTrade          string `toml:"rotation_trade"`
 		Skim                   string `toml:"skim"`
+		CommentPage            string `toml:"comment_page"`
 	}
 	ConfigJs struct {
 		Entries     []string `toml:"entries"`
@@ -159,9 +164,15 @@ type (
 		CacheKeyQueryParams                []string `toml:"cache_key_query_params"` // query params to mention in cache key
 		CanonicalNoPagination              *bool    `toml:"canonical_no_pagination"`
 		FrameAncestors                     []string `toml:"frame_ancestors"`
+		AuthUrl                            string   `toml:"auth_url"`
+		SeparateCommentsByLang             bool     `toml:"separate_comments_by_lang"`
+		SeparateCommentsBySite             *bool    `toml:"separate_comments_by_site"`
 	}
 	CacheTimeouts struct {
 		ContentItem             *Duration `toml:"content_item"`
+		StaticPage              *Duration `toml:"static_page"`
+		StaticPages             *Duration `toml:"static_pages"`
+		StaticPagesPagination   *Duration `toml:"static_pages_pagination"`
 		Search                  *Duration `toml:"search"`
 		SearchPagination        *Duration `toml:"search_pagination"`
 		Popular                 *Duration `toml:"popular"`
@@ -188,33 +199,36 @@ type (
 func NewConfig() *Config {
 	var n = Config{
 		Routes: ConfigRoutes{
-			TopCategories:    "/",
-			TopContent:       "",
-			Autocomplete:     "/autocomplete",
-			Search:           "/search/{query}",
-			Popular:          "/best",
-			New:              "/new",
-			Long:             "/long",
-			Model:            "/model/{slug}",
-			Models:           "/models-list",
-			Category:         "/category/{slug}",
-			Channel:          "/channel/{slug}",
-			ContentItem:      "/content/{category}/{slug}",
-			FakePlayer:       "/player/{data}/{hash}",
-			Dmca:             "/dmca",
-			Out:              "/c",
-			Rating:           "/rating/{id}",
-			Comments:         "/api-comments",
-			LanguageTemplate: "/{lang}{route}",
+			TopCategories:         "/",
+			TopContent:            "",
+			Autocomplete:          "/autocomplete",
+			Search:                "/search/{query}",
+			Popular:               "/best",
+			New:                   "/new",
+			Long:                  "/long",
+			Model:                 "/model/{slug}",
+			Models:                "/models-list",
+			Category:              "/category/{slug}",
+			Channel:               "/channel/{slug}",
+			ContentItem:           "/content/{category}/{slug}",
+			StaticPage:            "/blog-page/{slug}",
+			StaticPages:           "/blog-pages",
+			StaticPagesPagination: "/blog-pages/{page}",
+			FakePlayer:            "/player/{data}/{hash}",
+			Dmca:                  "/dmca",
+			Out:                   "/c",
+			Rating:                "/rating/{id}",
+			LanguageTemplate:      "/{lang}{route}",
 		},
 		Sitemap: ConfigSitemap{
-			Route:            "/sitemap.xml",
-			MaxLinks:         100,
-			CategoriesAmount: 100,
-			ModelsAmount:     100,
-			ChannelsAmount:   100,
-			SearchesAmount:   100,
-			LastVideosAmount: 500,
+			Route:             "/sitemap.xml",
+			MaxLinks:          100,
+			CategoriesAmount:  100,
+			ModelsAmount:      100,
+			ChannelsAmount:    100,
+			SearchesAmount:    100,
+			LastVideosAmount:  500,
+			StaticPagesAmount: 0,
 		},
 		General: ConfigGeneral{
 			MinifyHtml:                  true,

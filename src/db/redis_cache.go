@@ -1,0 +1,205 @@
+package db
+
+import (
+	"context"
+	"encoding/json"
+	"log"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/redis/go-redis/v9"
+
+	"sersh.com/totaltube/frontend/internal"
+)
+
+const (
+	redisKeyPrefixPage = "cache:"
+)
+
+var rdb *redis.Client
+var redisShuttingDown atomic.Bool
+
+func initRedis() {
+	redisShuttingDown.Store(false)
+	initRedisCodec()
+
+	if !internal.Config.Database.RedisEnabled {
+		return
+	}
+
+	rdb = redis.NewClient(&redis.Options{
+		Addr:         internal.Config.Database.RedisAddr,
+		Username:     internal.Config.Database.RedisUsername,
+		Password:     internal.Config.Database.RedisPassword,
+		DB:           internal.Config.Database.RedisDB,
+		DialTimeout:  time.Duration(internal.Config.Database.RedisDialTimeout),
+		ReadTimeout:  time.Duration(internal.Config.Database.RedisReadTimeout),
+		WriteTimeout: time.Duration(internal.Config.Database.RedisWriteTimeout),
+		PoolSize:     internal.Config.Database.RedisPoolSize,
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := rdb.Ping(ctx).Err(); err != nil {
+		log.Println("redis disabled due to ping error:", err)
+		rdb = nil
+		return
+	}
+}
+
+func closeRedis() {
+	redisShuttingDown.Store(true)
+
+	if rdb != nil {
+		if err := rdb.Close(); err != nil {
+			log.Println(err)
+		}
+		rdb = nil
+	}
+
+	closeRedisCodec()
+}
+
+func redisKey(prefix, key string) string {
+	return internal.Config.Database.RedisPrefix + prefix + key
+}
+
+func redisGetBytes(key string) ([]byte, bool, error) {
+	if redisShuttingDown.Load() {
+		return nil, false, nil
+	}
+	if rdb == nil {
+		return nil, false, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	started := time.Now()
+	val, err := rdb.Get(ctx, key).Bytes()
+	if err == redis.Nil {
+		return nil, false, nil
+	}
+	if err != nil {
+		stats := rdb.PoolStats()
+		log.Printf(
+			"redis get error: key=%s kind=%s addr=%s dur=%s pool(total=%d idle=%d stale=%d timeout=%d) err=%v",
+			key,
+			redisKeyKind(key),
+			internal.Config.Database.RedisAddr,
+			time.Since(started),
+			stats.TotalConns,
+			stats.IdleConns,
+			stats.StaleConns,
+			stats.Timeouts,
+			err,
+		)
+		return nil, false, err
+	}
+	decoded, err := decodeRedisPayload(val)
+	if err != nil {
+		return nil, false, err
+	}
+	return decoded, true, nil
+}
+
+func redisSetBytes(key string, data []byte, ttl time.Duration) error {
+	if redisShuttingDown.Load() {
+		return nil
+	}
+	if rdb == nil {
+		return nil
+	}
+	encoded, err := encodeRedisPayload(data)
+	if err != nil {
+		return err
+	}
+	if ttl <= 0 {
+		ttl = time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	started := time.Now()
+	err = rdb.Set(ctx, key, encoded, ttl).Err()
+	if err != nil {
+		stats := rdb.PoolStats()
+		log.Printf(
+			"redis set error: key=%s kind=%s addr=%s dur=%s payload=%d ttl=%s pool(total=%d idle=%d stale=%d timeout=%d) err=%v",
+			key,
+			redisKeyKind(key),
+			internal.Config.Database.RedisAddr,
+			time.Since(started),
+			len(encoded),
+			ttl,
+			stats.TotalConns,
+			stats.IdleConns,
+			stats.StaleConns,
+			stats.Timeouts,
+			err,
+		)
+	}
+	return err
+}
+
+func redisKeyKind(key string) string {
+	if strings.Contains(key, redisKeyPrefixPage) {
+		return "page-cache"
+	}
+	return "unknown"
+}
+
+type cacheEnvelope struct {
+	Data      []byte    `json:"d"`
+	ExpiresAt time.Time `json:"e"`
+}
+
+func redisGetPageCache(cacheKey string) ([]byte, bool, bool) {
+	data, found, err := redisGetBytes(redisKey(redisKeyPrefixPage, cacheKey))
+	if err != nil {
+		log.Println("redis page-cache read error:", err)
+		return nil, false, false
+	}
+	if !found {
+		return nil, false, false
+	}
+
+	var env cacheEnvelope
+	if err = json.Unmarshal(data, &env); err != nil {
+		log.Println("redis page-cache decode error:", err)
+		return nil, false, false
+	}
+	if time.Now().After(env.ExpiresAt) {
+		return env.Data, true, true
+	}
+	return env.Data, true, false
+}
+
+func redisSetPageCache(cacheKey string, data []byte, timeout, extendedTimeout time.Duration) {
+	redisSetPageCacheWithTTLAndExpires(cacheKey, data, timeout+extendedTimeout, time.Now().Add(timeout))
+}
+
+func redisSetPageCacheWithTTL(cacheKey string, data []byte, ttl time.Duration) {
+	redisSetPageCacheWithTTLAndExpires(cacheKey, data, ttl, time.Now().Add(ttl))
+}
+
+func redisSetPageCacheWithTTLAndExpires(cacheKey string, data []byte, ttl time.Duration, expiresAt time.Time) {
+	if ttl <= 0 {
+		return
+	}
+	if expiresAt.IsZero() {
+		expiresAt = time.Now().Add(ttl)
+	}
+
+	env := cacheEnvelope{
+		Data:      cloneBytes(data),
+		ExpiresAt: expiresAt,
+	}
+	payload, err := json.Marshal(env)
+	if err != nil {
+		log.Println("redis page-cache encode error:", err)
+		return
+	}
+	if err = redisSetBytes(redisKey(redisKeyPrefixPage, cacheKey), payload, ttl); err != nil {
+		log.Println("redis page-cache write error:", err)
+	}
+}
+

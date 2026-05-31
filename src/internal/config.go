@@ -28,6 +28,15 @@ type (
 		CacheTimeouts CacheTimeouts                `toml:"cache_timeouts"`
 		Translations  map[string]map[string]string `toml:"translations"`
 		Custom        map[string]string            `toml:"custom"`
+		AiTranslate   AiTranslateConfig            `toml:"ai_translate"`
+	}
+	AiTranslateConfig struct {
+		ApiBase      string  `toml:"api_base"`
+		ApiKey       string  `toml:"api_key"`
+		Model        string  `toml:"model"`
+		Temperature  float64 `toml:"temperature"`
+		Prompt       string  `toml:"prompt"`
+		RequestPause float64 `toml:"request_pause"` // seconds to sleep between requests
 	}
 	ConfigTranslations struct {
 		Translations map[string]map[string]string `toml:"translations"`
@@ -43,6 +52,8 @@ type (
 		LangCookie                         string         `toml:"lang_cookie"`
 		RecreateWorkers                    uint16         `toml:"recreate_workers"`
 		InnerRecreateWorkers               uint16         `toml:"inner_recreate_workers"`
+		BadgerReadConcurrency              uint16         `toml:"badger_read_concurrency"`
+		MaxInflightRequests                int            `toml:"max_inflight_requests"`
 		GeoipUrl                           string         `toml:"geoip_url"`
 		Development                        bool           `toml:"development"`
 		ToplistDataUrl                     string         `toml:"toplist_data_url"`
@@ -53,9 +64,12 @@ type (
 		DeletedTaxonomiesToSearchPermanent bool           `toml:"deleted_taxonomies_to_search_permanent"`
 		RandomizeRatio                     float64        `toml:"randomize_ratio"`
 		DebugRoute                         string         `toml:"debug_route"`
-		TranslateStreams                   uint16         `toml:"translate_streams"` // number of simultaneous streams for translation
+		TranslateStreams                   uint16         `toml:"translate_streams"` // deprecated, kept for config compatibility
+		DefaultDomain                      string         `toml:"default_domain"`
 		CanonicalNoPagination              bool           `toml:"canonical_no_pagination"`
 		FrameAncestors                     []string       `toml:"frame_ancestors"`
+		MaxCommentsPerHour                 int            `toml:"max_comments_per_hour"`
+		AuthUrl                            string         `toml:"auth_url"`
 	}
 	Frontend struct {
 		SitesPath                string   `toml:"sites_path"`
@@ -67,15 +81,24 @@ type (
 		RouteRedirectContentItem string   `toml:"route_redirect_content_item"`
 	}
 	Database struct {
-		Path                       string `toml:"path"`
-		LowMemory                  bool   `toml:"low_memory"`
-		BackupPath                 string `toml:"backup_path"`
-		RestoreFromBackup          bool   `toml:"restore_from_backup"`
-		DebugBadger                bool   `toml:"debug_badger"`
-		Engine                     string `toml:"engine"`
-		NoTranslationsAccessUpdate bool   `toml:"no_translations_access_update"`
-		SyncWrites                 bool   `toml:"sync_writes"`
-		DetectConflicts            bool   `toml:"detect_conflicts"`
+		Path            string         `toml:"path"`
+		LowMemory       bool           `toml:"low_memory"`
+		DebugBadger     bool           `toml:"debug_badger"`
+		Engine          string         `toml:"engine"`
+		SyncWrites      bool           `toml:"sync_writes"`
+		DetectConflicts bool           `toml:"detect_conflicts"`
+		RedisEnabled    bool           `toml:"redis_enabled"`
+		RedisAddr       string         `toml:"redis_addr"`
+		RedisUsername   string         `toml:"redis_username"`
+		RedisPassword   string         `toml:"redis_password"`
+		RedisDB         int            `toml:"redis_db"`
+		RedisPrefix     string         `toml:"redis_prefix"`
+		RedisDialTimeout        types.Duration `toml:"redis_dial_timeout"`
+		RedisReadTimeout        types.Duration `toml:"redis_read_timeout"`
+		RedisWriteTimeout       types.Duration `toml:"redis_write_timeout"`
+		RedisPoolSize           int            `toml:"redis_pool_size"`
+		RedisCompression        string         `toml:"redis_compression"`
+		RedisCompressionMinSize int            `toml:"redis_compression_min_size"`
 	}
 	Mail struct {
 		Secure       bool
@@ -88,8 +111,11 @@ type (
 		AddressReply string `toml:"address_reply"`
 	}
 	Comments struct {
-		ItemsPerPage int `toml:"items_per_page"`
-		MaxReplies   int `toml:"max_replies"`
+		ApiUrl                 string `toml:"api_url"`
+		ApiKey                 string `toml:"api_key"`
+		ItemsPerPage           int    `toml:"items_per_page"`
+		SeparateCommentsBySite bool   `toml:"separate_comments_by_site"`
+		CommentsScssTemplate   string `toml:"comments_scss_template"`
 	}
 	Related struct {
 		TitleTranslated              *bool    `toml:"title_translated"`
@@ -136,25 +162,37 @@ var apiVersionRegex = regexp.MustCompile(`^(.*)/v\d+/?$`)
 func InitConfig(configPath string) {
 	Config = &ConfigT{
 		General: General{
-			Nginx:                true,
-			LangCookie:           "lng",
-			Development:          runtime.GOOS == "windows",
-			GeoipUrl:             "https://totaltraffictrader.com/geo/country.tar.gz",
-			RecreateWorkers:      50,
-			InnerRecreateWorkers: 20,
-			ToplistDataUrl:       "/_toplist_data.json",
-			ApiTimeout:           types.Duration(time.Second * 20),
-			TranslateStreams:     10,
-			FrameAncestors:       []string{"*"},
+			Nginx:                 true,
+			LangCookie:            "lng",
+			Development:           runtime.GOOS == "windows",
+			GeoipUrl:              "https://totaltraffictrader.com/geo/country.tar.gz",
+			RecreateWorkers:       50,
+			InnerRecreateWorkers:  50,
+			BadgerReadConcurrency: 64,
+			MaxInflightRequests:   400,
+			ToplistDataUrl:        "/_toplist_data.json",
+			ApiTimeout:            types.Duration(time.Second * 20),
+			FrameAncestors:        []string{"*"},
+			MaxCommentsPerHour:    120,
 		},
 		Frontend: Frontend{
 			MaxDmcaMinute:            5,
 			RouteRedirectContentItem: "/_redirect_content_item",
 		},
 		Database: Database{
-			Engine:          "badger",
-			SyncWrites:      true,
-			DetectConflicts: true,
+			Engine:                  "badger",
+			SyncWrites:              true,
+			DetectConflicts:         true,
+			RedisEnabled:            false,
+			RedisAddr:               "127.0.0.1:6379",
+			RedisDB:                 0,
+			RedisPrefix:             "ttf:",
+			RedisDialTimeout:        types.Duration(time.Second),
+			RedisReadTimeout:        types.Duration(time.Second),
+			RedisWriteTimeout:       types.Duration(time.Second),
+			RedisPoolSize:           100,
+			RedisCompression:        "snappy",
+			RedisCompressionMinSize: 1024,
 		},
 		Translations: make(map[string]map[string]string),
 		Mail: Mail{
@@ -162,8 +200,22 @@ func InitConfig(configPath string) {
 			Timeout: 30,
 		},
 		Comments: Comments{
-			ItemsPerPage: 30,
-			MaxReplies:   200,
+			ItemsPerPage:           50,
+			SeparateCommentsBySite: true,
+			CommentsScssTemplate:   "comments.scss",
+		},
+		AiTranslate: AiTranslateConfig{
+			Temperature: 0.1,
+			Prompt: `You are a professional translator for an adult video website. Your task is to translate UI interface strings from English to the specified target language.
+Guidelines:
+- Translate naturally and idiomatically, not word-for-word
+- Keep the same register as the original text (formal/informal); if the register is ambiguous, always prefer informal
+- Try to keep the translation the same length or shorter than the original in characters; abbreviations are acceptable
+- Preserve any HTML tags, special characters or placeholders exactly as-is
+- Adult content terminology should be translated appropriately for the target culture
+- The template context shows where these strings are used on the website
+- Respond ONLY with a valid JSON object, no explanations or markdown formatting, just raw JSON.`,
+			RequestPause: 0.5,
 		},
 		CacheTimeouts: CacheTimeouts{
 			Category:                types.Duration(time.Minute * 3),
@@ -208,7 +260,12 @@ func InitConfig(configPath string) {
 		Config.General.ApiUrl = matches[1] + "/"
 	}
 	Config.MainPath = filepath.Dir(configPath)
-	if Config.General.TranslateStreams < 1 || Config.General.TranslateStreams > 1000 {
-		Config.General.TranslateStreams = 1
+	if !lo.Contains([]string{"none", "snappy", "zstd"}, Config.Database.RedisCompression) {
+		log.Println("Unsupported redis_compression:", Config.Database.RedisCompression, "using none")
+		Config.Database.RedisCompression = "snappy"
+	}
+	if Config.Database.RedisCompressionMinSize < 0 {
+		log.Println("redis_compression_min_size can't be negative, set to 1024")
+		Config.Database.RedisCompressionMinSize = 1024
 	}
 }

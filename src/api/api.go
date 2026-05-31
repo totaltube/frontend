@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/pkg/errors"
 
@@ -15,7 +16,7 @@ import (
 	"sersh.com/totaltube/frontend/types"
 )
 
-type Data map[string]interface{}
+type Data map[string]any
 type Method string
 type ApiUri string
 
@@ -25,7 +26,7 @@ var apiCheckMutex sync.Mutex
 var apiWriteErrCount atomic.Int32
 var apiReadErrCount atomic.Int32
 var errsForTrouble = int32(10)
-var apiCheckRunning bool
+var apiCheckRunning atomic.Bool
 
 type apiResponse struct {
 	Success bool            `json:"success"`
@@ -33,16 +34,16 @@ type apiResponse struct {
 }
 
 const (
-	methodGet    Method = "GET"
-	methodPost   Method = "POST"
-	methodPut    Method = "PUT"
-	methodDelete Method = "DELETE"
+	methodGet  Method = "GET"
+	methodPost Method = "POST"
 )
 const (
 	uriAutocomplete       ApiUri = "autocomplete"
 	uriTimeframes         ApiUri = "timeframes"
 	uriOptions            ApiUri = "options"
 	uriContentItem        ApiUri = "content-item"
+	uriStaticPage         ApiUri = "static-page"
+	uriStaticPages        ApiUri = "static-pages"
 	uriContentId          ApiUri = "content-id"
 	uriTopContent         ApiUri = "top-content"
 	uriCategory           ApiUri = "category"
@@ -54,8 +55,6 @@ const (
 	uriModelsList         ApiUri = "models-list"
 	uriModel              ApiUri = "model"
 	uriChannelsList       ApiUri = "channels-list"
-	uriCommentsGet        ApiUri = "comments"
-	uriCommentsReplies    ApiUri = "comments/replies"
 	uriTopSearches        ApiUri = "searches/top"
 	uriRandomSearches     ApiUri = "searches/random"
 	uriRelated            ApiUri = "related"
@@ -64,7 +63,6 @@ const (
 	uriTopCategoriesClick ApiUri = "count-click/top-categories"
 	uriCategoryClick      ApiUri = "count-click/category"
 	uriTopContentClick    ApiUri = "count-click/top-content"
-	uriTranslate          ApiUri = "translate"
 	uriLanguages          ApiUri = "languages"
 	uriCountryGroups      ApiUri = "country-groups"
 	uriBadbotRegister     ApiUri = "badbot"
@@ -73,12 +71,21 @@ const (
 	uriRating             ApiUri = "rating"
 	uriHealth             ApiUri = "health"
 	uriUpdateConfig       ApiUri = "update-config"
+	uriSites              ApiUri = "sites"
 )
 
 var ErrApiWriteTrouble = errors.New("api not available for write operations now. Try later")
 var ErrApiTrouble = errors.New("api not available now. Try later")
 
-func Request(siteConfig *types.Config, method Method, uri ApiUri, data interface{}) (response json.RawMessage, err error) {
+func Request(siteConfig *types.Config, method Method, uri ApiUri, data any) (response json.RawMessage, err error) {
+	return requestInternal(siteConfig, method, uri, data, "")
+}
+
+func RequestWithAuth(siteConfig *types.Config, method Method, uri ApiUri, data any, token string) (response json.RawMessage, err error) {
+	return requestInternal(siteConfig, method, uri, data, token)
+}
+
+func requestInternal(siteConfig *types.Config, method Method, uri ApiUri, data any, token string) (response json.RawMessage, err error) {
 	//nolint
 	if ApiHasTrouble.Load() {
 		//return nil, ErrApiTrouble
@@ -93,6 +100,13 @@ func Request(siteConfig *types.Config, method Method, uri ApiUri, data interface
 	}
 	f := helpers.SiteFetch(siteConfig)(string(uri))
 	f.WithMethod(string(method))
+
+	if token != "" {
+		if !strings.HasPrefix(token, "Bearer ") {
+			token = "Bearer " + token
+		}
+		f.WithHeader("Comment-Authorization", token)
+	}
 	if method == "GET" && data != nil {
 		queryParams, ok := data.(url.Values)
 		if !ok {
@@ -110,30 +124,18 @@ func Request(siteConfig *types.Config, method Method, uri ApiUri, data interface
 		if method == methodGet {
 			errCount := apiReadErrCount.Add(1)
 			if errCount > errsForTrouble {
-				func() {
-					apiCheckMutex.Lock()
-					defer apiCheckMutex.Unlock()
-					if apiCheckRunning {
-						return
-					}
+				if apiCheckRunning.CompareAndSwap(false, true) {
 					ApiHasTrouble.Store(true)
-					apiCheckRunning = true
 					go periodicCheckApi()
-				}()
+				}
 			}
 		} else {
 			errCount := apiWriteErrCount.Add(1)
 			if errCount > errsForTrouble {
-				func() {
-					apiCheckMutex.Lock()
-					defer apiCheckMutex.Unlock()
-					if apiCheckRunning {
-						return
-					}
+				if apiCheckRunning.CompareAndSwap(false, true) {
 					ApiWriteHasTrouble.Store(true)
-					apiCheckRunning = true
 					go periodicCheckApi()
-				}()
+				}
 			}
 		}
 		return
@@ -163,22 +165,44 @@ func Request(siteConfig *types.Config, method Method, uri ApiUri, data interface
 
 func periodicCheckApi() {
 	defer func() {
-		apiCheckMutex.Lock()
-		apiCheckRunning = false
-		apiCheckMutex.Unlock()
+		apiCheckRunning.Store(false)
 	}()
+	backoff := 500 * time.Millisecond
+	maxBackoff := 5 * time.Second
 	for {
+		if !ApiHasTrouble.Load() && !ApiWriteHasTrouble.Load() {
+			return
+		}
+
+		recovered := false
 		if ApiHasTrouble.Load() {
 			if _, err := Request(nil, methodGet, uriHealth, nil); err == nil {
 				ApiHasTrouble.Store(false)
 				apiReadErrCount.Store(0)
 				apiWriteErrCount.Store(0)
+				recovered = true
 			}
-		} else if ApiWriteHasTrouble.Load() {
+		}
+		if ApiWriteHasTrouble.Load() {
 			if _, err := Request(nil, methodPost, uriHealth, nil); err == nil {
 				ApiWriteHasTrouble.Store(false)
 				apiWriteErrCount.Store(0)
+				recovered = true
 			}
 		}
+
+		if !ApiHasTrouble.Load() && !ApiWriteHasTrouble.Load() {
+			return
+		}
+
+		if recovered {
+			backoff = 500 * time.Millisecond
+		} else if backoff < maxBackoff {
+			backoff *= 2
+			if backoff > maxBackoff {
+				backoff = maxBackoff
+			}
+		}
+		time.Sleep(backoff)
 	}
 }

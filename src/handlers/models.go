@@ -99,8 +99,8 @@ var Models = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 	render.HTML(w, r, string(parsed))
 })
 
-func getModelFunc(config *types.Config, langId string, groupId int64) func(args ...interface{}) *types.ModelResult {
-	return func(args ...interface{}) *types.ModelResult {
+func getModelFunc(config *types.Config, langId string, groupId int64) func(args ...any) *types.ModelResult {
+	return func(args ...any) *types.ModelResult {
 		parsingName := true
 		var modelId int64
 		var modelSlug string
@@ -128,8 +128,8 @@ func getModelFunc(config *types.Config, langId string, groupId int64) func(args 
 		return results
 	}
 }
-func getModelsListFunc(config *types.Config, langId string, defaultAmount int64, groupId int64) func(args ...interface{}) *types.ModelResults {
-	return func(args ...interface{}) *types.ModelResults {
+func getModelsListFunc(config *types.Config, langId string, defaultAmount int64, groupId int64) func(args ...any) *types.ModelResults {
+	return func(args ...any) *types.ModelResults {
 		parsingName := true
 		var amount = defaultAmount
 		var page int64

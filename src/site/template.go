@@ -7,33 +7,65 @@ import (
 	"net"
 	"net/http"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/dop251/goja"
-	"github.com/samber/lo"
 	"sersh.com/totaltube/frontend/geoip"
 	"sersh.com/totaltube/frontend/types"
 
 	"github.com/flosch/pongo2/v6"
 	"github.com/pkg/errors"
-	"github.com/rjeczalik/notify"
 
 	"sersh.com/totaltube/frontend/db"
 	"sersh.com/totaltube/frontend/helpers"
 	"sersh.com/totaltube/frontend/internal"
+	"sersh.com/totaltube/frontend/internal/watcher"
 )
 
 var ErrTemplateNotFound = errors.New("template not found")
 
 type templates struct {
 	sync.Mutex
-	path        string
-	templates   map[string]*pongo2.Template
-	templateSet *pongo2.TemplateSet
-	lastChange  time.Time
+	path            string
+	templates       map[string]*pongo2.Template
+	templateSet     *pongo2.TemplateSet
+	lastChange      time.Time
+	customFunctions map[string]string
+}
+
+func (ts *templates) loadCustomFunctions() {
+	ts.customFunctions = make(map[string]string)
+	matches, _ := filepath.Glob(filepath.Join(ts.path, "extensions", "function-*.js"))
+	for _, m := range matches {
+		baseName := filepath.Base(m)
+		funcName := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(baseName, "function-"), ".js"))
+		if funcName == "" {
+			continue
+		}
+		// We use getJsSource from goja.go which might do its own caching/stat,
+		// but here we cache it strings to avoid repeated calls/globbing.
+		// Actually getJsSource does Stat(), so calling it here once per change is better.
+		source := getJsSource(m)
+		if len(source) == 0 {
+			continue
+		}
+		ts.customFunctions[funcName] = string(source)
+	}
+}
+
+func (ts *templates) getCustomFunctions() map[string]string {
+	ts.Lock()
+	defer ts.Unlock()
+	// Return copy
+	res := make(map[string]string, len(ts.customFunctions))
+	for k, v := range ts.customFunctions {
+		res[k] = v
+	}
+	return res
 }
 
 func (ts *templates) get(name string) (*pongo2.Template, error) {
@@ -64,70 +96,64 @@ func (ts *templates) get(name string) (*pongo2.Template, error) {
 }
 
 func NewTemplates(path string) *templates {
-	n := templates{path: path, templates: make(map[string]*pongo2.Template)}
+	n := templates{path: path, templates: make(map[string]*pongo2.Template), customFunctions: make(map[string]string)}
 	n.templateSet = pongo2.NewSet(filepath.Base(path), pongo2.DefaultLoader)
+	n.loadCustomFunctions()
 	n.templateSet.Options.LStripBlocks = true
 	n.templateSet.Options.TrimBlocks = true
 	host := filepath.Base(path)
-	go func() {
-		for {
-			func() {
-				defer func() {
-					if r := recover(); r != nil {
-						log.Println("error in templates file watching routine", r)
-					}
-				}()
-				c := make(chan notify.EventInfo, 1)
-				if err := notify.Watch(filepath.Join(path, "templates")+"/...", c, notify.Create,
-					notify.Write, notify.Remove, notify.Rename); err != nil {
-					log.Panicln(err)
-				}
-				defer notify.Stop(c)
-				// waiting for signal of file changing
-				info := <-c
-				if internal.Config.General.Development {
-					// In dev mode we invalidate all cache
-					err := db.ClearCacheByPrefix("")
+
+	watcher.Watch(filepath.Join(path, "templates"), func(p string) {
+		if internal.Config.General.Development {
+			// In dev mode we invalidate all cache
+			err := db.ClearCacheByPrefix("")
+			if err != nil {
+				log.Println(err)
+			}
+		} else {
+			var changedTemplatePath = p
+			abs, _ := filepath.Abs(filepath.Join(path, "templates"))
+			if filepath.Dir(changedTemplatePath) == abs && filepath.Ext(changedTemplatePath) == ".twig" {
+				templateName := strings.TrimSuffix(filepath.Base(changedTemplatePath), filepath.Ext(changedTemplatePath))
+				switch templateName {
+				case "top-categories", "category", "top-content", "404", "500",
+					"model", "models", "content-item", "search", "fake-player", "sitemap-video":
+					err := db.ClearCacheByPrefix(templateName + ":" + host + ":")
 					if err != nil {
 						log.Println(err)
 					}
-				} else {
-					var changedTemplatePath = info.Path()
-					abs, _ := filepath.Abs(filepath.Join(path, "templates"))
-					if filepath.Dir(changedTemplatePath) == abs && filepath.Ext(changedTemplatePath) == ".twig" {
-						templateName := strings.TrimSuffix(filepath.Base(changedTemplatePath), filepath.Ext(changedTemplatePath))
-						switch templateName {
-						case "top-categories", "category", "top-content", "404", "500",
-							"model", "models", "content-item", "search", "fake-player", "sitemap-video":
-							err := db.ClearCacheByPrefix(templateName + ":" + host + ":")
-							if err != nil {
-								log.Println(err)
-							}
-						}
-						if strings.HasPrefix(templateName, "custom-") {
-							err := db.ClearCacheByPrefix("custom:" + host + ":" + strings.TrimPrefix(templateName, "custom-") + ":")
-							if err != nil {
-								log.Println(err)
-							}
-						}
+				}
+				if after, ok := strings.CutPrefix(templateName, "custom-"); ok {
+					err := db.ClearCacheByPrefix("custom:" + host + ":" + after + ":")
+					if err != nil {
+						log.Println(err)
 					}
 				}
-				n.Lock()
-				n.lastChange = time.Now()
-				n.Unlock()
-				// After 1.5 seconds after last change we invalidate all template cache
-				go func() {
-					time.Sleep(time.Millisecond * 1500)
-					n.Lock()
-					defer n.Unlock()
-					if !n.lastChange.After(time.Now().Add(-time.Millisecond * 1500)) {
-						n.lastChange = time.Now()
-						n.templates = make(map[string]*pongo2.Template)
-					}
-				}()
-			}()
+			}
 		}
-	}()
+
+		n.Lock()
+		n.lastChange = time.Now()
+		n.Unlock()
+
+		// After 1.5 seconds after last change we invalidate all template cache
+		go func() {
+			time.Sleep(time.Millisecond * 1500)
+			n.Lock()
+			defer n.Unlock()
+			if !n.lastChange.After(time.Now().Add(-time.Millisecond * 1500)) {
+				n.lastChange = time.Now()
+				n.templates = make(map[string]*pongo2.Template)
+			}
+		}()
+	})
+
+	watcher.Watch(filepath.Join(path, "extensions"), func(p string) {
+		n.Lock()
+		defer n.Unlock()
+		n.loadCustomFunctions()
+	})
+
 	return &n
 }
 
@@ -147,6 +173,18 @@ func (st *siteTemplatesT) get(name, path string) (*pongo2.Template, error) {
 	return st.siteTemplates[path].get(name)
 }
 
+func (st *siteTemplatesT) getCustomFunctions(path string) map[string]string {
+	st.Lock()
+	ts, ok := st.siteTemplates[path]
+	if !ok {
+		// Initialization should happen if not exists
+		ts = NewTemplates(path)
+		st.siteTemplates[path] = ts
+	}
+	st.Unlock()
+	return ts.getCustomFunctions()
+}
+
 var siteTemplates = siteTemplatesT{siteTemplates: map[string]*templates{}}
 
 func GetTemplate(name, path string) (*pongo2.Template, error) {
@@ -157,8 +195,14 @@ func ParseTemplate(name, path string, config *types.Config, customContext pongo2
 	nocache bool, cacheKey string, cacheTtl time.Duration,
 	prepare func() (pongo2.Context, error),
 	w http.ResponseWriter, r *http.Request) (parsed []byte, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("PANIC in ParseTemplate for %s %s: %v\nStack: %s", name, path, r, debug.Stack())
+			err = fmt.Errorf("panic: %v", r)
+		}
+	}()
 	var addDynamicFunctions = func(ctx pongo2.Context) {
-		ctx["set_cookie"] = func(name string, value interface{}, expire interface{}) {
+		ctx["set_cookie"] = func(name string, value any, expire any) {
 			var expires = time.Now().Add(time.Minute * 60)
 			if e, ok := expire.(time.Time); ok {
 				expires = e
@@ -200,7 +244,7 @@ func ParseTemplate(name, path string, config *types.Config, customContext pongo2
 		ctx["country_group"] = func() types.CountryGroup {
 			return internal.DetectCountryGroup(net.ParseIP(ip))
 		}
-		ctx["redirect_to"] = func(params ...interface{}) {
+		ctx["redirect_to"] = func(params ...any) {
 			var url string
 			var code = http.StatusFound
 			if len(params) == 0 {
@@ -258,39 +302,27 @@ func ParseTemplate(name, path string, config *types.Config, customContext pongo2
 	}
 	// Adding custom functions to context
 	var addCustomFunctions = func(c pongo2.Context) {
-		matches, _ := filepath.Glob(filepath.Join(path, "extensions/function-*.js"))
-		for _, m := range matches {
-			baseName := filepath.Base(m)
-			funcName := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(baseName, "function-"), ".js"))
-			if funcName == "" {
-				continue
-			}
-			var source = getJsSource(m)
-			if len(source) == 0 {
-				continue
-			}
-			c[funcName] = func(args ...interface{}) interface{} {
+		funcs := siteTemplates.getCustomFunctions(path)
+		for funcName, source := range funcs {
+			fName := funcName
+			fSource := source
+			c[fName] = func(args ...any) any {
+				// log.Printf("DEBUG: Executing custom function %s", fName)
+				if len(fSource) == 0 {
+					return nil
+				}
 				//helpers.KeyMutex.Lock(baseName)
 				//defer helpers.KeyMutex.Unlock(baseName)
 				vm := gojaVmPool.Get().(*goja.Runtime)
 				defer func() {
-					_ = vm.Set("config", goja.Undefined())
-					_ = vm.Set("fetch", goja.Undefined())
-					_ = vm.Set("nocache", goja.Undefined())
-					for k := range c {
-						if !lo.Contains([]string{"cache", "URL", "faker"}, k) {
-							_ = vm.Set(k, goja.Undefined())
-						}
-					}
+					_ = vm.Set("ctx", goja.Undefined())
+					// We only need to clear "ctx" because it's the only global variable we set now.
+					// "config", "fetch", "nocache" are handled by the proxy.
 					gojaVmPool.Put(vm)
 				}()
-				_ = vm.Set("config", config)
-				_ = vm.Set("fetch", helpers.SiteFetch(config))
-				_ = vm.Set("nocache", nocache)
-				for k, v := range c {
-					_ = vm.Set(k, v)
-				}
 				var argsString string
+				proxy := makeContextProxy(vm, map[string]any(c), config, nocache, false)
+				_ = vm.Set("ctx", proxy)
 				var argsNameArray = make([]string, 0, len(args))
 				for argIndex, arg := range args {
 					var argName = fmt.Sprintf("arg%d", argIndex)
@@ -300,13 +332,14 @@ func ParseTemplate(name, path string, config *types.Config, customContext pongo2
 				argsString = strings.Join(argsNameArray, ",")
 				var program *goja.Program
 				var err error
-				program, err = getJsProgram("function:"+funcName, string(source)+" "+funcName+"("+argsString+")")
+				// Wrap execution in "with(ctx)" to allow transparent access to context variables
+				program, err = getJsProgram("function:"+fName, "with(ctx) { "+string(fSource)+" "+fName+"("+argsString+") }")
 				if err != nil {
-					log.Println(err)
+					log.Println("JS Compile Error:", err, fName)
 					return nil
 				}
 				var v goja.Value
-				v, err = vm.RunProgram(program)
+				v, err = runJsProgram(vm, program, fmt.Sprintf("template function %s for %s %s", fName, name, path))
 				if err != nil {
 					log.Println(err, path, name, config.Hostname, funcName+"("+argsString+")")
 					return nil
@@ -348,7 +381,7 @@ func ParseTemplate(name, path string, config *types.Config, customContext pongo2
 			return
 		}
 		// выведем строку из result, которая содержит слово dynamic
-		if config.General.MinifyHtml {
+		if config.General.MinifyHtml && name != "sitemap-video" {
 			result, err = helpers.MinifyBytes(result)
 			if err != nil {
 				log.Println("can't minify html:", err, name, path, config.Hostname)

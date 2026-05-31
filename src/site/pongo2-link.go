@@ -90,7 +90,7 @@ func (node *tagLinkNode) Execute(ctx *pongo2.ExecutionContext, writer pongo2.Tem
 		return err
 	}
 	what := w.String()
-	var args = make([]interface{}, 0, 30)
+	var args = make([]any, 0, 30)
 	for name, a := range copyArgs {
 		value, err := a.Evaluate(linkContext)
 		if err != nil {
@@ -182,7 +182,7 @@ func (node *tagLinkNode) Execute(ctx *pongo2.ExecutionContext, writer pongo2.Tem
 			for k, v := range queryParams {
 				for _, vv := range v {
 					// prepending query params, because they can be overwritten by template params
-					args = append([]interface{}{k, vv}, args...)
+					args = append([]any{k, vv}, args...)
 				}
 			}
 			if what == "search" {

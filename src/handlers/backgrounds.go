@@ -2,8 +2,7 @@ package handlers
 
 func InitBackgrounds() {
 	// Init some background goroutines
-	go doCount()
-	go doCount()
-	go doCount()
-	go doCount()
+	for range 10 {
+		go doCount()
+	}
 }

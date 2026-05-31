@@ -24,8 +24,8 @@ import (
 	"sersh.com/totaltube/frontend/types"
 )
 
-func getTopCategoriesFunc(config *types.Config, langId string, groupId int64) func(args ...interface{}) *types.CategoryResults {
-	return func(args ...interface{}) *types.CategoryResults {
+func getTopCategoriesFunc(config *types.Config, langId string, groupId int64) func(args ...any) *types.CategoryResults {
+	return func(args ...any) *types.CategoryResults {
 		parsingName := true
 		var page int64 = 1
 		curName := ""
@@ -78,7 +78,7 @@ var TopCategories = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request
 	if ref := r.Header.Get("Referer"); ref != "" && page == 1 && !config.General.DisableCategoriesRedirect {
 		if u, err := url.Parse(ref); err == nil &&
 			strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.") != hostName &&
-			!botDetector.IsBot(r.Header.Get("User-Agent")) {
+			!internal.IsBot(r.Header.Get("User-Agent")) {
 			var s = strings.ToLower(u.Path + " " + u.RawQuery)
 			if categories, err := db.GetCachedTopCategories(config, hostName, groupId); err == nil {
 				for _, cat := range categories.Items {

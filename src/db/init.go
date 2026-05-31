@@ -3,8 +3,6 @@ package db
 import (
 	"log"
 	"math/rand"
-	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -19,7 +17,16 @@ var bdb *badger.DB
 // InitDB initializes the database
 func InitDB() {
 	rand.Seed(time.Now().UnixNano())
+	initRedis()
 	launchCacheWorkers()
+
+	// When Redis is enabled, BadgerDB is not needed for cache or sessions.
+	// Skip opening BadgerDB entirely.
+	if internal.Config.Database.RedisEnabled && rdb != nil {
+		log.Println("Redis mode: BadgerDB disabled")
+		return
+	}
+
 	var err error
 	for {
 		if internal.Config.Database.LowMemory {
@@ -39,16 +46,13 @@ func InitDB() {
 			options := badger.DefaultOptions(internal.Config.Database.Path).
 				WithDetectConflicts(internal.Config.Database.DetectConflicts).
 				WithSyncWrites(internal.Config.Database.SyncWrites).
-				// WithValueLogMaxEntries(100000).
-				//WithValueLogFileSize(250 << 20). // 250 MB
 				WithIndexCacheSize(2000 << 20). // 2 GB
-				//WithBlockCacheSize(100 << 20).   // 100 MB
-				WithMemTableSize(1 << 20). // 1 MB
+				WithBlockCacheSize(512 << 20).  // 512 MB
 				WithNumMemtables(2).
-				WithNumLevelZeroTables(1).
-				WithNumLevelZeroTablesStall(2).
-				//WithNumLevelZeroTablesStall(2).
+				WithNumLevelZeroTables(2).
+				WithNumLevelZeroTablesStall(5).
 				WithValueThreshold(10 << 10). // 10 KB
+				WithNumCompactors(2).         // reduce compaction I/O pressure
 				WithLoggingLevel(badger.WARNING).
 				WithVerifyValueChecksum(true)
 			bdb, err = badger.Open(options)
@@ -66,24 +70,6 @@ func InitDB() {
 	if err != nil {
 		log.Fatalln("Badger DB initialization error:", err, "Try to remove files from db directory",
 			internal.Config.Database.Path, "if nothing helps")
-	}
-	if internal.Config.Database.RestoreFromBackup {
-		go func() {
-			helpers.KeyMutex.Lock("db_operations_lock")
-			defer helpers.KeyMutex.Unlock("db_operations_lock")
-			var file *os.File
-			file, err = os.Open(filepath.Join(internal.Config.Database.BackupPath, "current.backup"))
-			if err != nil {
-				log.Println(err)
-			} else {
-				err = bdb.Load(file, 16)
-				if err != nil {
-					log.Println(err)
-				} else {
-					log.Println("Restored from backup file", file.Name())
-				}
-			}
-		}()
 	}
 	// Garbage collector
 	go func() {
@@ -112,23 +98,6 @@ func InitDB() {
 		}
 	}()
 
-	// Translations
-	go func() {
-		for {
-			time.Sleep(time.Millisecond * 100)
-			doTranslations()
-			time.Sleep(time.Millisecond*100 + time.Millisecond*time.Duration(rand.Intn(100)))
-		}
-	}()
-	// Backups
-	go func() {
-		for {
-			time.Sleep(time.Millisecond * 1200)
-			doBackups()
-			time.Sleep(time.Second*60 + time.Second*time.Duration(rand.Intn(120)))
-		}
-	}()
-
 	if internal.Config.Database.DebugBadger {
 		go func() {
 			log.Println("Badger DB debug started")
@@ -138,14 +107,6 @@ func InitDB() {
 			bdb.PrintHistogram([]byte("s_"))
 			log.Println("Histogram for c_ prefix")
 			bdb.PrintHistogram([]byte("c_"))
-			log.Println("Histogram for tr_ prefix")
-			bdb.PrintHistogram([]byte("tr_"))
-			log.Println("Histogram for tra_ prefix")
-			bdb.PrintHistogram([]byte("tra_"))
-			log.Println("Histogram for trd_ prefix")
-			bdb.PrintHistogram([]byte("trd_"))
-			log.Println("Histogram for trt_ prefix")
-			bdb.PrintHistogram([]byte("trt_"))
 			log.Println("Levels")
 			helpers.DumpJSON(bdb.Levels())
 			onDisk, uncompressed := bdb.EstimateSize([]byte("c_"))
@@ -156,6 +117,7 @@ func InitDB() {
 
 // BeforeClose closes the database before the server is closed
 func BeforeClose() {
+	closeRedis()
 	if bdb != nil {
 		err := bdb.Close()
 		if err != nil {

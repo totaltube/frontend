@@ -54,7 +54,7 @@ func postHook(parsed []byte, name, path string, config *types.Config, c pongo2.C
 				return
 			}
 			var v goja.Value
-			v, err = vm.RunProgram(program)
+			v, err = runJsProgram(vm, program, "posthook "+funcName+" for "+name+" "+path)
 			if err != nil {
 				log.Println(err, path, name, config.Hostname)
 				return

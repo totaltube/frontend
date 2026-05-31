@@ -64,7 +64,7 @@ var ToplistData = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) 
 		if len(item.Categories) > 0 {
 			category = item.Categories[0].Slug
 		}
-		args := []interface{}{"full_url", true, "id", item.Id, "slug", item.Slug, "category", category}
+		args := []any{"full_url", true, "id", item.Id, "slug", item.Slug, "category", category}
 		if d, ok := config.LanguageDomains[lang]; ok && d != "" {
 			if target, ok := internal.ParseLanguageDomainTarget(d); ok && target.IsDedicated {
 				args = append(args, "is_dedicated", true)

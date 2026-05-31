@@ -103,7 +103,7 @@ func (node *tagFetchNode) Execute(ctx *pongo2.ExecutionContext, writer pongo2.Te
 				params.Add(k, pv.String())
 			}
 		} else {
-			data := map[string]interface{}{}
+			data := map[string]any{}
 			for k, v := range node.args {
 				pv, err := v.Evaluate(fetchContext)
 				if err != nil {
@@ -212,14 +212,12 @@ func (node *tagFetchNode) Execute(ctx *pongo2.ExecutionContext, writer pongo2.Te
 		}
 	}
 	sort := api.SortPopular
-	argSort := ""
 	if s, ok := node.args["sort"]; ok {
 		sv, err := s.Evaluate(fetchContext)
 		if err != nil {
 			return err
 		}
 		sort = api.SortBy(sv.String())
-		argSort = sv.String()
 	}
 	searchQuery := ""
 	if s, ok := node.args["search_query"]; ok {
@@ -360,7 +358,7 @@ func (node *tagFetchNode) Execute(ctx *pongo2.ExecutionContext, writer pongo2.Te
 					DurationGte:  durationGte,
 					DurationLt:   durationLt,
 					SearchQuery:  searchQuery,
-					UserAgent:    userAgent,
+					IsBot:        internal.IsBot(userAgent),
 					GroupId:      group.Id,
 				})
 				return rawResponse, err
@@ -394,7 +392,7 @@ func (node *tagFetchNode) Execute(ctx *pongo2.ExecutionContext, writer pongo2.Te
 				DurationGte:  durationGte,
 				DurationLt:   durationLt,
 				SearchQuery:  searchQuery,
-				UserAgent:    userAgent,
+				IsBot:        internal.IsBot(userAgent),
 				GroupId:      group.Id,
 			})
 			if err != nil {
@@ -402,6 +400,50 @@ func (node *tagFetchNode) Execute(ctx *pongo2.ExecutionContext, writer pongo2.Te
 				return &pongo2.Error{Sender: "tag:fetch", OrigError: err}
 			}
 			fetchContext.Private["fetched_content"] = results
+		}
+	case "static_pages":
+		timeframe := ""
+		if s, ok := node.args["timeframe"]; ok {
+			sv, err := s.Evaluate(fetchContext)
+			if err != nil {
+				return err
+			}
+			timeframe = sv.String()
+		}
+		params := api.StaticPagesParams{
+			Lang:        lang,
+			Page:        int64(page),
+			Amount:      int64(amount),
+			GroupId:     group.Id,
+			Sort:        sort,
+			Timeframe:   timeframe,
+			SearchQuery: searchQuery,
+		}
+		if cacheTimeout > 0 {
+			cacheKey = "in:fetch:" + host + ":" + helpers.Md5Hash(fmt.Sprintf("%s|%d|%d|%v|%s|%s|%v|%d|%s", node.what, amount, page, sort,
+				searchQuery, lang, cacheTimeout, group.Id, timeframe))
+			cached, err := db.GetCachedTimeout(cacheKey, cacheTimeout, cacheTimeout, func() ([]byte, error) {
+				_, rawResponse, err := api.StaticPages(config, params)
+				return rawResponse, err
+			}, nocache)
+			if err != nil {
+				log.Println(err)
+				return &pongo2.Error{Sender: "tag:fetch", OrigError: err}
+			}
+			var results = new(types.ContentResults)
+			if err = json.Unmarshal(cached, results); err != nil {
+				log.Println(err)
+				return &pongo2.Error{Sender: "tag:fetch", OrigError: err}
+			} else {
+				fetchContext.Private["static_pages"] = results
+			}
+		} else {
+			results, _, err := api.StaticPages(config, params)
+			if err != nil {
+				log.Println(err)
+				return &pongo2.Error{Sender: "tag:fetch", OrigError: err}
+			}
+			fetchContext.Private["static_pages"] = results
 		}
 	case "categories":
 		if sort != api.SortTitle && sort != api.SortTotal && sort != api.SortPopular {
@@ -497,6 +539,13 @@ func (node *tagFetchNode) Execute(ctx *pongo2.ExecutionContext, writer pongo2.Te
 			fetchContext.Private["channels"] = results
 		}
 	case "comments":
+		commentsApiUrl := internal.Config.Comments.ApiUrl
+		if commentsApiUrl == "" {
+			return &pongo2.Error{
+				Sender:    "tag:fetch",
+				OrigError: errors.New("comments api url not configured"),
+			}
+		}
 		var contentId int64
 		if node.args["content_id"] != nil {
 			contentIdE, err := node.args["content_id"].Evaluate(fetchContext)
@@ -512,52 +561,47 @@ func (node *tagFetchNode) Execute(ctx *pongo2.ExecutionContext, writer pongo2.Te
 				OrigError: errors.New("content_item not found"),
 			}
 		}
-		from := 0
 		size := internal.Config.Comments.ItemsPerPage
-		commentsSort := api.CommentsSortByLastUpdated
-		if argSort != "" {
-			commentsSort = api.CommentsSortBy(argSort)
-			if commentsSort != api.CommentsSortByLastUpdated && commentsSort != api.CommentsSortByLikes &&
-				commentsSort != api.CommentsSortByDislikes && commentsSort != api.CommentsSortByCreated {
-				return &pongo2.Error{
-					Sender:    "tag:fetch",
-					OrigError: errors.New("invalid sort param"),
-				}
-			}
-		}
-		if s, ok := node.args["from"]; ok {
-			fromE, err := s.Evaluate(fetchContext)
-			if err != nil {
-				return err
-			}
-			from = fromE.Integer()
-		}
 		if argAmount > 0 {
 			size = argAmount
 		}
+		separateCommentsBySite := internal.Config.Comments.SeparateCommentsBySite
+		if config.General.SeparateCommentsBySite != nil {
+			separateCommentsBySite = *config.General.SeparateCommentsBySite
+		}
+
+		apiUri := strings.TrimSuffix(commentsApiUrl, "/") + "/comments" + fmt.Sprintf("?page_key=c_%d&site_name=%s&all_sites=%v&limit=%d", contentId, url.QueryEscape(config.Hostname), !separateCommentsBySite, size)
 		if cacheTimeout > 0 {
+			cacheKey = "in:fetch:" + host + ":" + helpers.Md5Hash(fmt.Sprintf("%s|%d|%d|%v|%s|%v", node.what, amount, page, sort,
+				searchQuery, cacheTimeout))
 			cached, err := db.GetCachedTimeout(cacheKey, cacheTimeout, cacheTimeout, func() ([]byte, error) {
-				_, rawResponse, err := api.GetComments(config, contentId, from, size, commentsSort, lang)
-				return rawResponse, err
+				return helpers.SimpleFetch(apiUri)
 			}, nocache)
 			if err != nil {
 				log.Println(err)
-				return &pongo2.Error{Sender: "tag:fetch", OrigError: err}
+				return nil
+				//return &pongo2.Error{Sender: "tag:fetch", OrigError: err}
 			}
 			var results = new(types.CommentsResult)
 			if err = json.Unmarshal(cached, results); err != nil {
 				log.Println(err)
-				return &pongo2.Error{Sender: "tag:fetch", OrigError: err}
+				return nil // not critical not to show comments
 			} else {
 				fetchContext.Private["comments"] = results
 			}
 		} else {
-			results, _, err := api.GetComments(config, contentId, from, size, commentsSort, lang)
+			raw, err := helpers.SimpleFetch(apiUri)
 			if err != nil {
 				log.Println(err)
-				return &pongo2.Error{Sender: "tag:fetch", OrigError: err}
+				return nil // not critical not to show comments
 			}
-			fetchContext.Private["comments"] = results
+			var results = new(types.CommentsResult)
+			if err = json.Unmarshal(raw, results); err != nil {
+				log.Println(err, strings.ReplaceAll(string(raw), "\n", ""))
+				return nil // not critical not to show comments
+			} else {
+				fetchContext.Private["comments"] = results
+			}
 		}
 	case "searches":
 		if cacheTimeout > 0 {

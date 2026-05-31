@@ -15,7 +15,7 @@ func TestCategoryResult_SelectedThumb(t *testing.T) {
 		ThumbFormat:   "main",
 		selectedThumb: nil,
 	}
-	var v interface{} = cat
+	var v any = cat
 	t.Log(cat.SelectedThumb())
 	r := v.(Thumber)
 	t.Log(r.SelectedThumb())

@@ -60,7 +60,6 @@ var Long = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			hostName, langId, page, channelSlug, channelId,
 			modelId, modelSlug, durationFrom, durationTo, categoryId, categorySlug, groupId, amount),
 	)
-	userAgent := r.Header.Get("User-Agent")
 	var cacheTtl types.Duration
 	if config.CacheTimeouts.Long != nil {
 		cacheTtl = *config.CacheTimeouts.Long
@@ -94,7 +93,6 @@ var Long = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					Sort:         api.SortBy(sortBy),
 					DurationGte:  durationFrom,
 					DurationLt:   durationTo,
-					UserAgent:    userAgent,
 					GroupId:      groupId,
 					Amount:       amount,
 				})
@@ -107,7 +105,7 @@ var Long = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				return ctx, err
 			}
 			if len(results.Items) == 0 && page > 1 {
-				return ctx, fmt.Errorf("not found")
+				return ctx, fmt.Errorf("gone")
 			}
 			ctx["content"] = results
 			ctx["total"] = results.Total
@@ -118,6 +116,10 @@ var Long = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			return ctx, nil
 		}, w, r)
 	if err != nil {
+		if strings.Contains(err.Error(), "gone") || (page > 1 && strings.Contains(err.Error(), "not found")) {
+			RedirectToPage1(w, r, "long")
+			return
+		}
 		if strings.Contains(err.Error(), "not found") {
 			log.Println("error: ", err, err.Error())
 			Output404(w, r, err.Error())

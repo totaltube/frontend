@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"sersh.com/totaltube/frontend/api"
+	"sersh.com/totaltube/frontend/internal"
 	"sersh.com/totaltube/frontend/types"
 )
 
@@ -14,10 +15,10 @@ func getContentFunc(config *types.Config, langId string, userAgent string, ip st
 	return func(args ...any) *types.ContentResults {
 		parsingName := true
 		params := api.ContentParams{
-			Ip:        net.ParseIP(ip),
-			Lang:      langId,
-			UserAgent: userAgent,
-			GroupId:   groupId,
+			Ip:      net.ParseIP(ip),
+			Lang:    langId,
+			IsBot:   internal.IsBot(userAgent),
+			GroupId: groupId,
 		}
 		curName := ""
 		for k := range args {

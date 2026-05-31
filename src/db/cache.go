@@ -1,14 +1,17 @@
 package db
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dgraph-io/badger/v4"
+	"github.com/redis/go-redis/v9"
 
 	"sersh.com/totaltube/frontend/internal"
 )
@@ -28,46 +31,67 @@ type recreateInfo struct {
 var recreatingNow sync.Map
 var recreateQueue chan recreateInfo
 var innerRecreateQueue chan recreateInfo // extra queue for requests inside recreate functions to avoid deadlock
+var badgerReadSem chan struct{}          // semaphore limiting concurrent Badger read transactions
+
+func isInnerRecreateKey(cacheKey string) bool {
+	return strings.HasPrefix(cacheKey, "in:")
+}
+
+func getRecreateQueue(cacheKey string) chan recreateInfo {
+	if isInnerRecreateKey(cacheKey) {
+		return innerRecreateQueue
+	}
+	return recreateQueue
+}
+
+func triggerAsyncRecreate(
+	cacheKey string,
+	timeout, extendedTimeout time.Duration,
+	recreate func() ([]byte, error),
+) {
+	if _, loaded := recreatingNow.LoadOrStore(cacheKey, struct{}{}); loaded {
+		return
+	}
+
+	job := recreateInfo{
+		recreateFunction: recreate,
+		cacheKey:         cacheKey,
+		timeout:          timeout,
+		extendedTimeout:  extendedTimeout,
+	}
+
+	select {
+	case getRecreateQueue(cacheKey) <- job:
+	default:
+		recreatingNow.Delete(cacheKey)
+		log.Printf("async cache recreate queue full for %s", cacheKey)
+	}
+}
 
 func recreateJob(job recreateInfo) {
+	var err error
+	var doneChannelClosed int32 // атомарный флаг для защиты от двойного закрытия канала
 	defer func() {
-		if job.doneChannel != nil {
-			defer func() {
-				close(job.doneChannel)
-			}()
-		}
+		defer recreatingNow.Delete(job.cacheKey)
 		if r := recover(); r != nil {
 			log.Println("recover in cache recreate worker: ", r)
 			debug.PrintStack()
-			if job.doneChannel != nil {
-				job.doneChannel <- fmt.Errorf("%s", r)
+			err = fmt.Errorf("panic in recreate: %v", r)
+		}
+		if job.doneChannel != nil && atomic.CompareAndSwapInt32(&doneChannelClosed, 0, 1) {
+			// Отправляем ошибку (или nil) и закрываем канал
+			select {
+			case job.doneChannel <- err:
+			default:
+				// Канал может быть уже закрыт или заполнен
 			}
+			close(job.doneChannel)
 		}
 	}()
-	var key = []byte(cachePrefix + job.cacheKey)
-	var expireKey = []byte(cachePrefix + "_exp_" + job.cacheKey)
-	defer recreatingNow.Delete(job.cacheKey)
-	result, err := job.recreateFunction()
-	if err != nil {
-		if !strings.Contains(err.Error(), "not found") && err.Error() != "custom response" {
-			log.Println(err)
-		}
-	} else {
-		err = bdb.Update(func(txn *badger.Txn) (err error) {
-			// we set ttl slightly higher than requested timeout, because we want to use old cache sometimes
-			entry := badger.NewEntry(key, result).WithTTL(job.timeout + job.extendedTimeout)
-			err = txn.SetEntry(entry)
-			if err != nil {
-				return
-			}
-			expireEntry := badger.NewEntry(expireKey, []byte(time.Now().Add(job.timeout).Format(time.RFC3339))).
-				WithTTL(job.timeout + job.extendedTimeout)
-			err = txn.SetEntry(expireEntry)
-			return
-		})
-	}
-	if job.doneChannel != nil {
-		job.doneChannel <- err
+
+	_, err = recreateAndStore(job.cacheKey, job.timeout, job.extendedTimeout, job.recreateFunction)
+	if err != nil && !strings.Contains(err.Error(), "not found") && err.Error() != "custom response" {
+		log.Println(err)
 	}
 }
 
@@ -85,6 +109,12 @@ func innerRecreateWorker() {
 func launchCacheWorkers() {
 	recreateQueue = make(chan recreateInfo, internal.Config.General.RecreateWorkers*10)
 	innerRecreateQueue = make(chan recreateInfo, internal.Config.General.InnerRecreateWorkers+10) // extra queue for requests inside recreate functions to avoid deadlock
+	badgerConcurrency := int(internal.Config.General.BadgerReadConcurrency)
+	if badgerConcurrency <= 0 {
+		badgerConcurrency = 64
+	}
+	badgerReadSem = make(chan struct{}, badgerConcurrency)
+	initAsyncCacheStoreWorkers(int(internal.Config.General.RecreateWorkers))
 	for i := 0; i < int(internal.Config.General.RecreateWorkers); i++ {
 		go recreateWorker()
 	}
@@ -99,8 +129,20 @@ type cacheUpdate struct {
 
 var cacheUpdates sync.Map
 
-func readFromBadgerCache(key, expireKey []byte) (data []byte, found bool, expired bool, err error) {
+func readFromBadgerCache(key, expireKey []byte) (data []byte, ttlLeft time.Duration, expiresAt time.Time, found bool, expired bool, err error) {
+	if bdb == nil {
+		return nil, 0, time.Time{}, false, false, nil
+	}
 	var expire time.Time
+
+	// Limit concurrent Badger read transactions to reduce contention.
+	// Timeout prevents goroutine accumulation when Badger I/O is saturated (e.g. during compaction).
+	select {
+	case badgerReadSem <- struct{}{}:
+	case <-time.After(5 * time.Second):
+		return nil, 0, time.Time{}, false, false, fmt.Errorf("badger read semaphore timeout")
+	}
+	defer func() { <-badgerReadSem }()
 
 	err = bdb.View(func(txn *badger.Txn) error {
 		item, e := txn.Get(key)
@@ -115,6 +157,9 @@ func readFromBadgerCache(key, expireKey []byte) (data []byte, found bool, expire
 			return e2
 		}
 		data = val
+		if expiresAt := item.ExpiresAt(); expiresAt > 0 {
+			ttlLeft = time.Until(time.Unix(int64(expiresAt), 0))
+		}
 
 		// Читаем expireKey, если он есть
 		itemExp, e3 := txn.Get(expireKey)
@@ -137,11 +182,11 @@ func readFromBadgerCache(key, expireKey []byte) (data []byte, found bool, expire
 	})
 	if err == badger.ErrKeyNotFound {
 		// Ключа (или expireKey) нет в базе
-		return nil, false, false, nil
+		return nil, 0, time.Time{}, false, false, nil
 	}
 	if err != nil {
 		// Любая другая ошибка
-		return nil, false, false, err
+		return nil, 0, time.Time{}, false, false, err
 	}
 
 	// Если дошли сюда, значит данные найдены
@@ -150,29 +195,7 @@ func readFromBadgerCache(key, expireKey []byte) (data []byte, found bool, expire
 	if !expire.IsZero() && time.Now().After(expire) {
 		expired = true
 	}
-	return data, found, expired, nil
-}
-
-// storeToBadgerCache открывает Update-транзакцию и записывает данные с учётом TTL.
-// timeout + extendedTime = реальная длительность хранения в Badger.
-// Кроме того, в expireKey записываем дату "предварительного" окончания (timeout),
-// чтобы понимать, когда данные «начнут считаться устаревшими» внутри приложения.
-func storeToBadgerCache(key, expireKey []byte, data []byte, timeout, extendedTime time.Duration) error {
-	return bdb.Update(func(txn *badger.Txn) error {
-		// TTL в Badger будет timeout + extendedTime
-		ttl := timeout + extendedTime
-
-		entry := badger.NewEntry(key, data).WithTTL(ttl)
-		if err := txn.SetEntry(entry); err != nil {
-			return err
-		}
-
-		expireTime := time.Now().Add(timeout) // Когда данные «протухнут» для нашего кода
-		expEntry := badger.NewEntry(expireKey, []byte(expireTime.Format(time.RFC3339))).
-			WithTTL(ttl)
-
-		return txn.SetEntry(expEntry)
-	})
+	return data, ttlLeft, expire, found, expired, nil
 }
 
 // GetCachedTimeout gets cached data with timeout
@@ -186,48 +209,177 @@ func GetCachedTimeout(
 	key := []byte(cachePrefix + cacheKey)
 	expireKey := []byte(cachePrefix + "_exp_" + cacheKey)
 
-	// 1. Проверяем, не занята ли уже кем-то реконструкция кэша
-	updatePtr, loaded := cacheUpdates.LoadOrStore(cacheKey, &cacheUpdate{done: make(chan struct{})})
-	update := updatePtr.(*cacheUpdate)
+	for {
+		// 1. Проверяем, не занята ли уже кем-то реконструкция кэша
+		updatePtr, loaded := cacheUpdates.LoadOrStore(cacheKey, &cacheUpdate{done: make(chan struct{})})
+		update := updatePtr.(*cacheUpdate)
 
-	if loaded {
-		// Значит, другая горутина занимается обновлением этого ключа
-		<-update.done // Ждём, пока она закончит
-
-		// Затем пытаемся прочитать из кэша (или пересоздать, если нет)
-		if !bypassCache {
-			data, found, expired, err := readFromBadgerCache(key, expireKey)
-			if err != nil {
-				return nil, err
+		if loaded {
+			// Другая горутина занимается обновлением этого ключа
+			// Ждём с таймаутом, чтобы не блокироваться навсегда при panic/deadlock
+			select {
+			case <-update.done:
+				// Обновление завершено, продолжаем
+			case <-time.After(time.Second * 30):
+				cacheUpdates.Delete(cacheKey)
+				continue
 			}
-			if found && !expired {
-				// У нас есть валидные данные — сразу возвращаем
+
+			// После ожидания повторно читаем кэш и, если все еще промах,
+			// пробуем еще раз зайти в critical section через LoadOrStore.
+			// Это предотвращает лавину параллельных recreate после одного wait.
+			if !bypassCache {
+				if data, ok := getL0(cacheKey); ok {
+					return data, nil
+				}
+
+				if data, found, expired := redisGetPageCache(cacheKey); found {
+					if expired {
+						triggerAsyncRecreate(cacheKey, timeout, extendedTimeout, recreate)
+					}
+					return data, nil
+				}
+
+				data, _, _, found, expired, err := readFromBadgerCache(key, expireKey)
+				if err != nil {
+					return nil, err
+				}
+				if found && !expired {
+					return data, nil
+				}
+			}
+			continue
+		}
+
+		// Мы "первые" — берём на себя обновление
+		defer func() {
+			// Восстанавливаемся от паники, чтобы всегда закрыть канал
+			if r := recover(); r != nil {
+				log.Printf("panic in cache recreate for %s: %v\n%s", cacheKey, r, debug.Stack())
+				err = fmt.Errorf("panic in cache recreate: %v", r)
+			}
+			// В любом случае по выходу разблокируем других
+			close(update.done)
+			cacheUpdates.Delete(cacheKey)
+		}()
+
+		// 2. Сразу читаем из кэша, если bypassCache = false
+		if !bypassCache {
+			if data, found, expired := redisGetPageCache(cacheKey); found {
+				if expired {
+					triggerAsyncRecreate(cacheKey, timeout, extendedTimeout, recreate)
+				}
 				return data, nil
 			}
+
+			if data, ok := getL0(cacheKey); ok {
+				return data, nil
+			}
+
+			data, ttlLeft, expiresAt, found, expired, _ := readFromBadgerCache(key, expireKey)
+			if found {
+				// Backfill Redis без продления hard TTL из Badger.
+				if ttlLeft > 0 {
+					enqueueCacheStore(cacheStoreJob{
+						cacheKey:    cacheKey,
+						data:        cloneBytes(data),
+						ttlOverride: ttlLeft,
+						expiresAt:   expiresAt,
+						writeRedis:  true,
+					})
+				}
+				if expired {
+					triggerAsyncRecreate(cacheKey, timeout, extendedTimeout, recreate)
+				}
+				return data, nil
+			}
+			// Иначе надо пересоздавать (либо не найден, либо просрочен)
 		}
-		// Если ничего нет — пересоздаем
-		return recreateAndStore(cacheKey, timeout, extendedTimeout, recreate)
-	}
 
-	// Мы "первые" — берём на себя обновление
-	defer func() {
-		// В любом случае по выходу разблокируем других
-		close(update.done)
-		cacheUpdates.Delete(cacheKey)
-	}()
+		// 3. Пересоздаём через очередь воркеров. Для in:* используем
+		// отдельную очередь, чтобы вложенные recreate не заблокировали сами себя.
+		done := make(chan error, 1)
+		job := recreateInfo{
+			recreateFunction: recreate,
+			cacheKey:         cacheKey,
+			timeout:          timeout,
+			extendedTimeout:  extendedTimeout,
+			doneChannel:      done,
+		}
 
-	// 2. Сразу читаем из кэша, если bypassCache = false
-	if !bypassCache {
-		data, found, expired, _ := readFromBadgerCache(key, expireKey)
-		if found && !expired {
-			// Кэш актуален
+		startTime := time.Now()
+
+		// Отправляем job в очередь с таймаутом, чтобы не блокироваться навсегда при зависших воркерах
+		select {
+		case getRecreateQueue(cacheKey) <- job:
+			// Job отправлен, ждём результата с таймаутом
+			select {
+			case err = <-done:
+				// Результат получен
+			case <-time.After(time.Second * 30):
+				// Таймаут ожидания результата от воркера
+				log.Printf("cache recreate worker timeout for %s", cacheKey)
+				err = fmt.Errorf("cache recreate worker timeout")
+			}
+		case <-time.After(time.Second * 5):
+			// Очередь полна - проверяем L0 (вдруг другая горутина уже пересоздала этот ключ)
+			if data, ok := getL0(cacheKey); ok {
+				return data, nil
+			}
+			log.Printf("cache recreate queue full for %s", cacheKey)
+			err = fmt.Errorf("cache recreate queue full")
+		}
+
+		if elapsed := time.Since(startTime); elapsed > time.Second*5 {
+			log.Println(cacheKey, "too long time to recreate: ", elapsed, err)
+		}
+		if err != nil {
+			return nil, err
+		}
+
+		if data, ok := getL0(cacheKey); ok {
 			return data, nil
 		}
-		// Иначе надо пересоздавать (либо не найден, либо просрочен)
+
+		data, _, _, found, expired, readErr := readFromBadgerCache(key, expireKey)
+		if readErr != nil {
+			return nil, readErr
+		}
+		if found && !expired {
+			return data, nil
+		}
+
+		// Последний шанс — проверить Redis (актуально для Redis-only режима)
+		if data, found, expired := redisGetPageCache(cacheKey); found && !expired {
+			return data, nil
+		}
+
+		return nil, fmt.Errorf("cache recreate finished without readable value for %s", cacheKey)
+	}
+}
+
+// GetCachedOnly returns cached data without triggering recreate or storing anything new.
+func GetCachedOnly(cacheKey string) (result []byte, found bool, expired bool, err error) {
+	key := []byte(cachePrefix + cacheKey)
+	expireKey := []byte(cachePrefix + "_exp_" + cacheKey)
+
+	if data, found, expired := redisGetPageCache(cacheKey); found {
+		return data, true, expired, nil
 	}
 
-	// 3. Пересоздаём и записываем в кэш
-	return recreateAndStore(cacheKey, timeout, extendedTimeout, recreate)
+	if data, ok := getL0(cacheKey); ok {
+		return data, true, false, nil
+	}
+
+	result, _, _, found, expired, err = readFromBadgerCache(key, expireKey)
+	if err != nil {
+		return nil, false, false, err
+	}
+	if !found {
+		return nil, false, false, nil
+	}
+
+	return result, true, expired, nil
 }
 
 func recreateAndStore(
@@ -239,15 +391,27 @@ func recreateAndStore(
 	if err != nil {
 		return nil, err
 	}
+
+	// Публикуем короткоживущий L0 сразу после recreate,
+	// чтобы ожидающие горутины получили данные без ожидания Badger.
+	setL0(cacheKey, result)
+
 	key := []byte(cachePrefix + cacheKey)
 	expireKey := []byte(cachePrefix + "_exp_" + cacheKey)
 
-	// Записываем в Badger
-	storeErr := storeToBadgerCache(key, expireKey, result, timeout, extendedTimeout)
-	if storeErr != nil {
-		log.Println("error storing to cache:", storeErr)
-	}
-	return result, err
+	enqueueCacheStore(cacheStoreJob{
+		cacheKey:        cacheKey,
+		key:             cloneBytes(key),
+		expireKey:       cloneBytes(expireKey),
+		data:            cloneBytes(result),
+		timeout:         timeout,
+		extendedTimeout: extendedTimeout,
+		writeBadger:     bdb != nil, // write to Badger only when it is available
+		writeRedis:      true,
+	})
+
+	// Возвращаем ответ сразу, запись в Badger происходит асинхронно в batch worker.
+	return result, nil
 }
 
 var clearCacheMutex sync.Mutex
@@ -256,6 +420,35 @@ var clearCacheMutex sync.Mutex
 func ClearCacheByPrefix(prefix string) (err error) {
 	clearCacheMutex.Lock()
 	defer clearCacheMutex.Unlock()
+
+	// Redis-only mode: use SCAN + DEL
+	if bdb == nil {
+		if rdb == nil {
+			return nil
+		}
+		pattern := redisKey(redisKeyPrefixPage, prefix) + "*"
+		ctx := context.Background()
+		var cursor uint64
+		for {
+			var keys []string
+			keys, cursor, err = rdb.Scan(ctx, cursor, pattern, 1000).Result()
+			if err != nil {
+				if err == redis.Nil {
+					err = nil
+				}
+				return err
+			}
+			if len(keys) > 0 {
+				if delErr := rdb.Del(ctx, keys...).Err(); delErr != nil && delErr != redis.Nil {
+					return delErr
+				}
+			}
+			if cursor == 0 {
+				break
+			}
+		}
+		return nil
+	}
 
 	var (
 		Prefix      = []byte(cachePrefix + prefix)

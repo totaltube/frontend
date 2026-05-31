@@ -71,7 +71,7 @@ func Install() {
 	err = survey.AskOne(&survey.Input{
 		Message: "Port to listen on: ",
 		Default: fmt.Sprintf("%d", config.General.Port),
-	}, &config.General.Port, survey.WithValidator(func(ans interface{}) error {
+	}, &config.General.Port, survey.WithValidator(func(ans any) error {
 		if p, err := strconv.ParseUint(ans.(string), 10, 16); err != nil {
 			return err
 		} else {
@@ -101,7 +101,7 @@ func Install() {
 		Message: "API URL",
 		Help:    "Enter API URL of totaltube minion",
 		Default: config.General.ApiUrl,
-	}, &config.General.ApiUrl, survey.WithValidator(func(ans interface{}) error {
+	}, &config.General.ApiUrl, survey.WithValidator(func(ans any) error {
 		if u, err := url.ParseRequestURI(ans.(string)); err != nil {
 			return errors.Wrap(err, "Wrong URL")
 		} else if u.Hostname() == "" {

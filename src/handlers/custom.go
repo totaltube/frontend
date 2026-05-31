@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"io"
 	"log"
 	"net/http"
 	"strconv"
@@ -36,6 +37,52 @@ var Custom = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				for key := range err1.Headers {
 					w.Header().Set(key, err1.Headers.Get(key))
 				}
+			}
+			if err1.ProxyURL != "" {
+				proxyReq, proxyErr := http.NewRequestWithContext(r.Context(), http.MethodGet, err1.ProxyURL, nil)
+				if proxyErr != nil {
+					log.Println(hostName, "proxy request build error:", proxyErr)
+					Output500(w, r, proxyErr)
+					return
+				}
+				// Forward select request headers to upstream
+				for _, hdr := range []string{"User-Agent", "Accept", "Accept-Language", "Cookie"} {
+					if val := r.Header.Get(hdr); val != "" {
+						proxyReq.Header.Set(hdr, val)
+					}
+				}
+				// Merge extra headers from JS (if any)
+				for key := range err1.Headers {
+					proxyReq.Header.Set(key, err1.Headers.Get(key))
+				}
+				proxyResp, proxyErr := http.DefaultClient.Do(proxyReq)
+				if proxyErr != nil {
+					log.Println(hostName, "proxy error:", proxyErr)
+					Output500(w, r, proxyErr)
+					return
+				}
+				defer proxyResp.Body.Close()
+				hopByHop := map[string]bool{
+					"Transfer-Encoding":   true,
+					"Connection":          true,
+					"Keep-Alive":          true,
+					"Trailer":             true,
+					"Te":                  true,
+					"Upgrade":             true,
+					"Proxy-Authorization": true,
+					"Proxy-Authenticate":  true,
+				}
+				for key := range proxyResp.Header {
+					if !hopByHop[key] {
+						w.Header().Set(key, proxyResp.Header.Get(key))
+					}
+				}
+				w.WriteHeader(proxyResp.StatusCode)
+				_, _ = io.Copy(w, proxyResp.Body)
+				if internal.Config.General.EnableAccessLog {
+					log.Println(hostName, "proxy", proxyResp.StatusCode, err1.ProxyURL)
+				}
+				return
 			}
 			if err1.Redirect != "" {
 				if err1.Code != 301 {

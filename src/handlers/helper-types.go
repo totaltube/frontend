@@ -1,4 +1,4 @@
 package handlers
 
-type M map[string]interface{}
-type A []interface{}
+type M map[string]any
+type A []any

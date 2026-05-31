@@ -30,7 +30,7 @@ type FetchRequest struct {
 	config  *types.Config
 	headers map[string]string
 	query   url.Values
-	data    interface{} // json post data
+	data    any // json post data
 	timeout time.Duration
 }
 
@@ -58,11 +58,7 @@ func newFetchRequest(u string, config *types.Config) *FetchRequest {
 				apiSecret = config.General.ApiSecret
 			}
 		}
-		if u == "translate" {
-			timeout = time.Second * 60
-		} else {
-			timeout = time.Duration(internal.Config.General.ApiTimeout)
-		}
+		timeout = time.Duration(internal.Config.General.ApiTimeout)
 		u = apiUrl + "v1/" + u
 		headers["Authorization"] = apiSecret
 		headers["Accept"] = "application/json"
@@ -119,7 +115,7 @@ func (f *FetchRequest) WithRawData(data []byte) *FetchRequest {
 	return f
 }
 
-func (f *FetchRequest) WithJsonData(data interface{}) *FetchRequest {
+func (f *FetchRequest) WithJsonData(data any) *FetchRequest {
 	f.data = data
 	f.headers["Content-Type"] = "application/json"
 	if f.method == "GET" {
@@ -128,7 +124,7 @@ func (f *FetchRequest) WithJsonData(data interface{}) *FetchRequest {
 	return f
 }
 
-func (f *FetchRequest) WithFormData(data map[string]interface{}) *FetchRequest {
+func (f *FetchRequest) WithFormData(data map[string]any) *FetchRequest {
 	f.data = data
 	f.headers["Content-Type"] = "application/x-www-form-urlencoded;charset=UTF-8"
 	if f.method == "GET" {
@@ -177,6 +173,16 @@ var dnsDialer = func(ctx context.Context, network, address string) (conn net.Con
 	return
 }
 
+var sharedTransport = &http.Transport{
+	MaxIdleConns:        1000,
+	MaxIdleConnsPerHost: 200,
+	MaxConnsPerHost:     2000,
+	IdleConnTimeout:     90 * time.Second,
+	TLSHandshakeTimeout: 10 * time.Second,
+	TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
+	DialContext:         dnsDialer,
+}
+
 func (f *FetchRequest) Do() (response []byte, err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -187,15 +193,8 @@ func (f *FetchRequest) Do() (response []byte, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), f.timeout)
 	defer cancel()
 	var client = http.Client{
-		Transport: &http.Transport{
-			MaxIdleConns:        100,  // Максимальное количество неактивных соединений, которое можно сохранять в пуле
-			MaxIdleConnsPerHost: 100,  // Максимальное количество неактивных соединений с одним хостом
-			MaxConnsPerHost:     2000, // Максимальное количество соединений
-			DisableKeepAlives:   true,
-			TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
-			DialContext:         dnsDialer,
-		},
-		Timeout: f.timeout,
+		Transport: sharedTransport,
+		Timeout:   f.timeout,
 	}
 	var body io.Reader
 	if f.data != nil {
@@ -206,7 +205,7 @@ func (f *FetchRequest) Do() (response []byte, err error) {
 			var dd []byte
 			if f.headers["Content-Type"] == "application/x-www-form-urlencoded;charset=UTF-8" {
 				form := url.Values{}
-				if m, ok := d.(map[string]interface{}); !ok {
+				if m, ok := d.(map[string]any); !ok {
 					log.Printf("wrong data type - %T\n", f.data)
 					return
 				} else {
@@ -248,7 +247,6 @@ func (f *FetchRequest) Do() (response []byte, err error) {
 		}
 		request.Header.Set(name, val)
 	}
-	request.Close = true
 	var resp *http.Response
 	resp, err = client.Do(request)
 	elapsed := time.Since(started)
@@ -259,6 +257,7 @@ func (f *FetchRequest) Do() (response []byte, err error) {
 		log.Println(err, request.Host)
 		return
 	}
+	defer resp.Body.Close()
 
 	if resp.StatusCode >= 300 {
 		err = errors.New(fmt.Sprintf("wrong status code: %d", resp.StatusCode))
@@ -267,8 +266,8 @@ func (f *FetchRequest) Do() (response []byte, err error) {
 	if strings.Contains(request.Header.Get("Accept"), "application/json") {
 		if !strings.Contains(resp.Header.Get("Content-Type"), "/json") {
 			err = errors.New(fmt.Sprintf("wrong content type: %s", resp.Header.Get("Content-Type")))
-			resp, _ := io.ReadAll(resp.Body)
-			log.Println(err, string(resp), request.Host, f.siteNameForLog())
+			respBody, _ := io.ReadAll(resp.Body)
+			log.Println(err, string(respBody), request.Host, f.siteNameForLog())
 			return
 		}
 	}
@@ -283,7 +282,7 @@ func (f *FetchRequest) Do() (response []byte, err error) {
 	return
 }
 
-func (f *FetchRequest) Json() (response map[string]interface{}) {
+func (f *FetchRequest) Json() (response map[string]any) {
 	f.headers["Accept"] = "application/json"
 	bt, err := f.Do()
 	if err != nil {
@@ -321,4 +320,28 @@ func SiteFetch(siteConfig *types.Config) func(u string) *FetchRequest {
 		n.config = siteConfig
 		return n
 	}
+}
+
+func SimpleFetch(url string, params ...any) (content []byte, err error) {
+	timeout := 5 * time.Second
+	for _, param := range params {
+		switch p := param.(type) {
+		case time.Duration:
+			timeout = p
+		}
+	}
+	client := http.Client{
+		Transport: sharedTransport,
+		Timeout: timeout,
+	}
+	resp, err := client.Get(url)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	content, err = io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	return content, nil
 }

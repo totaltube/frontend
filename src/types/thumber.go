@@ -1,8 +1,8 @@
 package types
 
 type Thumber interface {
-	ThumbTemplate() string
-	Thumb() string
-	HiresThumb() string
-	SelectedThumb() int
+	ThumbTemplate(thumbFormatName ...string) string
+	Thumb(thumbFormatName ...string) string
+	HiresThumb(thumbFormatName ...string) string
+	SelectedThumb(thumbFormatName ...string) int
 }

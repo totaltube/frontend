@@ -3,12 +3,11 @@ package site
 import (
 	"fmt"
 
-	"sersh.com/totaltube/frontend/db"
 	"sersh.com/totaltube/frontend/internal"
 	"sersh.com/totaltube/frontend/types"
 )
 
-func deferredTranslate(from string, to string, text interface{}, Type string, refresh bool, config *types.Config) (translation interface{}) {
+func deferredTranslate(from string, to string, text any, _ string, _ bool, config *types.Config) (translation any) {
 	var readyText string
 	switch t := text.(type) {
 	case *string:
@@ -24,9 +23,6 @@ func deferredTranslate(from string, to string, text interface{}, Type string, re
 				result = append(result, "")
 				continue
 			}
-			if refresh {
-				db.DeleteTranslation(from, to, s)
-			}
 			if config != nil {
 				if tr, ok := config.Translations[to]; ok {
 					if trr, okk := tr[s]; okk {
@@ -41,13 +37,7 @@ func deferredTranslate(from string, to string, text interface{}, Type string, re
 					continue
 				}
 			}
-			stringTranslation := db.GetTranslation(from, to, s)
-			if stringTranslation == "" {
-				db.SaveDeferredTranslation(from, to, s, Type)
-				result = append(result, s)
-				continue
-			}
-			result = append(result, stringTranslation)
+			result = append(result, s)
 		}
 		translation = result
 		return
@@ -59,9 +49,6 @@ func deferredTranslate(from string, to string, text interface{}, Type string, re
 	}
 	if readyText == "" || readyText == "<nil>" {
 		return ""
-	}
-	if refresh {
-		db.DeleteTranslation(from, to, readyText)
 	}
 	if config != nil {
 		if tr, ok := config.Translations[to]; ok {
@@ -77,10 +64,5 @@ func deferredTranslate(from string, to string, text interface{}, Type string, re
 			return
 		}
 	}
-	translation = db.GetTranslation(from, to, readyText)
-	if translation == "" {
-		db.SaveDeferredTranslation(from, to, readyText, Type) // will translate later
-		return readyText
-	}
-	return
+	return readyText
 }

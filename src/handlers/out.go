@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/go-chi/render"
-	"github.com/logocomune/botdetector"
 
 	"sersh.com/totaltube/frontend/api"
 	"sersh.com/totaltube/frontend/db"
@@ -16,8 +15,6 @@ import (
 	"sersh.com/totaltube/frontend/internal"
 	"sersh.com/totaltube/frontend/types"
 )
-
-var botDetector = botdetector.New()
 
 type countInfo struct {
 	siteConfig    *types.Config
@@ -59,7 +56,7 @@ var Out = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		}
 		render.JSON(w, r, M{"success": true})
 	}
-	if botDetector.IsBot(r.Header.Get("User-Agent")) {
+	if internal.IsBot(r.Header.Get("User-Agent")) {
 		// Do not count anything for bots
 		returnFunc()
 		return
@@ -132,28 +129,34 @@ func doCount() {
 			groupId := internal.DetectCountryGroup(net.ParseIP(ip)).Id
 			var countId int64
 			if info.countView {
+				var countViewType string
 				switch info.countType {
 				case types.CountTypeTopCategories, types.CountTypeCategoryView:
 					countId = info.categoryId
+					countViewType = "category"
 				default:
 					countId = info.contentId
-					if sess.LastViewType == info.countType.String() && sess.LastViewId == countId {
-						// no need to count view or click of this content
-						return
-					}
-					sess.LastViewType = info.countType.String()
-					sess.LastViewId = countId
-					// Let's count view of this content
-					err := api.CountView(info.siteConfig, types.CountViewParams{
-						Type:    "content",
-						Id:      countId,
-						Ip:      info.ip,
-						ThumbId: int16(info.countThumbId),
-					})
-					if err != nil {
-						log.Println("error counting view:", err)
-						return
-					}
+					countViewType = "content"
+				}
+				lastSameEntityView := countViewType == "content" || countViewType == "category"
+				lastSameEntityView = lastSameEntityView && sess.LastViewId == countId
+				lastSameTypedView := sess.LastViewType == info.countType.String() && sess.LastViewId == countId
+				if lastSameEntityView || lastSameTypedView {
+					// no need to count view or click of this content/category
+					return
+				}
+				sess.LastViewType = info.countType.String()
+				sess.LastViewId = countId
+				// Let's count view
+				err := api.CountView(info.siteConfig, types.CountViewParams{
+					Type:    countViewType,
+					Id:      countId,
+					Ip:      info.ip,
+					ThumbId: int16(info.countThumbId),
+				})
+				if err != nil {
+					log.Println("error counting view:", err)
+					return
 				}
 			}
 			// now let's count click

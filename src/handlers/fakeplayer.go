@@ -102,7 +102,7 @@ var FakePlayer = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if len(results.Categories) > 0 {
 					categorySlug = results.Categories[0].Slug
 				}
-				var args = make([]interface{}, 0, 10)
+				var args = make([]any, 0, 10)
 				args = append(args,
 					"slug", results.Slug,
 					"id", results.Id,

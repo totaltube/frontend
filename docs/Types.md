@@ -28,7 +28,7 @@ This type represents an individual content item with the following fields:
 * `Duration` [ContentDuration](#contentduration) - content duration in seconds
 * `Tags` array of strings - content tags
 * `Keywords` array of strings - content keywords
-* `Type` string - content type, one of: `"video-embed"`, `"video-link"`, `"video"`, `"gallery"`
+* `Type` string - content type, one of: `"video-embed"`, `"video-link"`, `"video"`, `"gallery"`, `"static-page"`
 * `Priority` integer - content priority for creation and rotation processes
 * `User` [ContentResultUser](#contentresultuser) - content creator information
 * `Categories` array of [TaxonomyResult](#taxonomyresult) - categories associated with the content
@@ -40,6 +40,8 @@ This type represents an individual content item with the following fields:
 * `SourceSiteUniqueId` string - unique identifier of this content on the source site
 * `CustomData` [CustomData](#customdata) - custom fields data associated with this content
 * `CustomTranslations` [CustomTranslations](#customtranslations) - custom translations for this content
+* `CoverURL` string - cover image URL for static pages, if provided by minion
+* `Attachments` array of [ContentAttachment](#contentattachment) - files/images attached to static pages
 
 **Methods:**
 * `GetThumbFormat(formatName? string)` [ThumbFormat](#thumbformat) - returns thumbnail format by name or the first available format
@@ -79,6 +81,11 @@ This type provides information about a gallery format:
 ### ContentItemResult
 This type extends [ContentResult](#contentresult) with additional fields for individual content items:
 * `Related` array of [ContentResult](#contentresult) - collection of related content items
+* `Content` string - full body/content HTML for static pages and other item detail pages when provided by minion
+* `CoverURL` string - cover image URL for static pages, if provided by minion
+* `Attachments` array of [ContentAttachment](#contentattachment) - files/images attached to static pages
+
+For static pages (`Type == "static-page"`) templates usually render `Content` and `Attachments` directly. Video/gallery helper methods below are intended for video and gallery content, not for static pages.
 
 **Additional Methods:**
 * `GalleryInfo(galleryFormat? string)` [ContentGalleryInfo](#contentgalleryinfo) - returns gallery format information
@@ -101,6 +108,37 @@ This type represents related content references:
 * `Id` integer - numeric identifier of the related taxonomy (0 for search query)
 * `Slug` string - slug of the related taxonomy (empty for search query)
 * `Searches` integer - number of searches (only for search queries)
+
+### ContentAttachment
+This type represents a file attached to a static page:
+* `ID` integer - attachment identifier
+* `ContentID` integer - parent static page/content identifier
+* `Key` string - attachment key
+* `Kind` string - attachment kind
+* `FileName` string - original/display file name
+* `MimeType` string - MIME type
+* `SizeBytes` integer - file size in bytes
+* `SourceServer` string - source file server identifier
+* `SourcePath` string - source file path
+* `SourceURL` string - direct source file URL, if available
+* `ThumbServer` string - thumbnail server identifier, if thumbnails exist
+* `ThumbFormats` object - thumbnail format metadata keyed by format name
+* `VideoServer` string - video server identifier, if video formats exist
+* `VideoFormats` object - video format metadata keyed by format name
+* `PosterServer` string - poster server identifier, if poster exists
+* `PosterPath` string - poster path, if poster exists
+* `PosterURL` string - poster URL, if poster exists
+* `Width` integer - media width, if known
+* `Height` integer - media height, if known
+* `Duration` integer - media duration in seconds, if known
+* `AltText` string - alternate text
+* `Caption` string - caption text
+* `SortOrder` integer - attachment sort order
+* `IsCover` boolean - true if this attachment is the page cover
+* `Status` string - processing status
+* `ErrorMessage` string - processing error, if any
+* `CreatedAt` time.Time - creation timestamp
+* `UpdatedAt` time.Time - update timestamp
 
 ### TaxonomyResult
 This type represents a category, model, or channel reference:

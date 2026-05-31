@@ -59,7 +59,7 @@ func InitPongo2() {
 		}
 		totalSize := in.Len()
 		colSize := int(math.Ceil(float64(totalSize) / float64(cols)))
-		var inSlice = make([]interface{}, 0, totalSize)
+		var inSlice = make([]any, 0, totalSize)
 		in.Iterate(func(idx, count int, value, _ *pongo2.Value) bool {
 			inSlice = append(inSlice, value.Interface())
 			return true
@@ -96,10 +96,10 @@ func InitPongo2() {
 		from := param.Integer()
 		totalSize := in.Len()
 		if from >= totalSize-1 {
-			out = pongo2.AsValue([]interface{}{})
+			out = pongo2.AsValue([]any{})
 			return
 		}
-		var outSlice = make([]interface{}, 0, totalSize-from)
+		var outSlice = make([]any, 0, totalSize-from)
 		in.Iterate(func(idx, count int, value, _ *pongo2.Value) bool {
 			if idx >= from {
 				outSlice = append(outSlice, value.Interface())
@@ -137,7 +137,7 @@ func InitPongo2() {
 		}
 		max := param.Integer()
 		totalSize := in.Len()
-		var outSlice = make([]interface{}, 0, int(math.Min(float64(totalSize), float64(max))))
+		var outSlice = make([]any, 0, int(math.Min(float64(totalSize), float64(max))))
 
 		in.Iterate(func(idx, count int, value, _ *pongo2.Value) bool {
 			if idx < max {

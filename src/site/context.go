@@ -56,7 +56,6 @@ var iframeHttpReplace = regexp.MustCompile(`(?i)^http://`)
 
 func generateContext(name string, sitePath string, customContext pongo2.Context) pongo2.Context {
 	var mu sync.Mutex
-	refreshTranslations, _ := customContext["refreshTranslations"].(bool)
 	translateFunc := func(text any, params ...any) any {
 		langFrom := "en"
 		langTo := customContext["lang"].(*types.Language).Id
@@ -85,7 +84,7 @@ func generateContext(name string, sitePath string, customContext pongo2.Context)
 				currentIndex += 2
 			}
 		}
-		return deferredTranslate(langFrom, langTo, text, Type, refreshTranslations, customContext["config"].(*types.Config))
+		return deferredTranslate(langFrom, langTo, text, Type, false, customContext["config"].(*types.Config))
 	}
 	var ctx = pongo2.Context{
 		"flate":          helpers.Flate,
@@ -98,21 +97,42 @@ func generateContext(name string, sitePath string, customContext pongo2.Context)
 		"base64":         helpers.Base64,
 		"base64_url":     helpers.Base64Url,
 		"base64_raw_url": helpers.Base64RawUrl,
-		"htmlentities":   helpers.HtmlEntitiesAll,
-		"sha1":           helpers.Sha1Hash,
-		"sha1_raw":       helpers.Sha1HashRaw,
-		"md5":            helpers.Md5Hash,
-		"md5_raw":        helpers.Md5HashRaw,
-		"md4":            helpers.Md4Hash,
-		"md4_raw":        helpers.Md4HashRaw,
-		"sha256":         helpers.Sha256Hash,
-		"sha256_raw":     helpers.Sha256HashRaw,
-		"sha512":         helpers.Sha512Hash,
-		"sha512_raw":     helpers.Sha512HashRaw,
-		"time8601":       helpers.Time8601,
-		"duration8601":   helpers.Duration8601,
-		"slugify":        helpers.Slugify,
-		"translate":      translateFunc,
+		"pack_json":      helpers.PackJson,
+		"unpack_json":    helpers.UnpackJson,
+		"hmac_md5": func(message string) string {
+			config, _ := customContext["config"].(*types.Config)
+			return helpers.HmacMd5(message, config.Hostname)
+		},
+		"hmac_sha1": func(message string) string {
+			config, _ := customContext["config"].(*types.Config)
+			return helpers.HmacSha1(message, config.Hostname)
+		},
+		"hmac_sha256": func(message string) string {
+			config, _ := customContext["config"].(*types.Config)
+			return helpers.HmacSha256(message, config.Hostname)
+		},
+		"cloudflare_hmac": func(fullURL, secret string) string {
+			result, err := helpers.CloudflareHmac(fullURL, secret)
+			if err != nil {
+				log.Println("Error generating Cloudflare HMAC:", err)
+			}
+			return result
+		},
+		"htmlentities": helpers.HtmlEntitiesAll,
+		"sha1":         helpers.Sha1Hash,
+		"sha1_raw":     helpers.Sha1HashRaw,
+		"md5":          helpers.Md5Hash,
+		"md5_raw":      helpers.Md5HashRaw,
+		"md4":          helpers.Md4Hash,
+		"md4_raw":      helpers.Md4HashRaw,
+		"sha256":       helpers.Sha256Hash,
+		"sha256_raw":   helpers.Sha256HashRaw,
+		"sha512":       helpers.Sha512Hash,
+		"sha512_raw":   helpers.Sha512HashRaw,
+		"time8601":     helpers.Time8601,
+		"duration8601": helpers.Duration8601,
+		"slugify":      helpers.Slugify,
+		"translate":    translateFunc,
 		"translate_title": func(text any, params ...any) any {
 			return translateFunc(text, append(params, "type", "content-title")...)
 		},
@@ -136,7 +156,7 @@ func generateContext(name string, sitePath string, customContext pongo2.Context)
 		"len": func(items *pongo2.Value) int {
 			return items.Len()
 		},
-		"link": func(route string, args ...interface{}) string {
+		"link": func(route string, args ...any) string {
 			mu.Lock()
 			defer mu.Unlock()
 			config, _ := customContext["config"].(*types.Config)
@@ -146,7 +166,7 @@ func generateContext(name string, sitePath string, customContext pongo2.Context)
 			var changeLangLink bool
 			if route == "current" {
 				if args == nil {
-					args = make([]interface{}, 0)
+					args = make([]any, 0)
 				}
 				route = customContext["route"].(string)
 				currentParams := customContext["params"].(map[string]string)
@@ -158,7 +178,7 @@ func generateContext(name string, sitePath string, customContext pongo2.Context)
 					args = append(args, k, v)
 				}
 			}
-			finalArgs := make([]interface{}, 0, len(args))
+			finalArgs := make([]any, 0, len(args))
 			for i := 0; i < len(args); i += 2 {
 				if key, ok := args[i].(string); ok {
 					if key == "lang" && len(args) > i+1 {
@@ -272,7 +292,7 @@ func generateContext(name string, sitePath string, customContext pongo2.Context)
 				return []PaginationItem{}
 			}
 		},
-		"parse_iframe": func(iframeI interface{}) (parsed IframeParsed) {
+		"parse_iframe": func(iframeI any) (parsed IframeParsed) {
 			var iframe string
 			if iframeP, ok := iframeI.(*string); ok {
 				if iframeP != nil {

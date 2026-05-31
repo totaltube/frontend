@@ -21,11 +21,8 @@ func UpdateConfig(config *types.Config, configSource string) (err error) {
 
 func UpdateConfigRetry(config *types.Config, configSource string) (err error) {
 	for range 10 {
-		if err = UpdateConfig(config, configSource); err == nil {
+		if err = UpdateConfig(config, configSource); err == nil || strings.Contains(err.Error(), "not found") {
 			return nil
-		}
-		if strings.Contains(err.Error(), "not found") {
-			break
 		}
 		log.Println("failed to update config, retrying...", err)
 		time.Sleep(time.Second * 3)

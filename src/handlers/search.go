@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"html"
 	"log"
@@ -15,6 +16,7 @@ import (
 	"github.com/flosch/pongo2/v6"
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/render"
+	"sersh.com/totaltube/frontend/db"
 
 	"sersh.com/totaltube/frontend/api"
 	"sersh.com/totaltube/frontend/helpers"
@@ -64,7 +66,7 @@ var Search = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		Output404(w, r, "search query not set")
 		return
 	}
-	isNatural, _ := strconv.ParseBool(config.Params.SearchNatural)
+	isNatural, _ := strconv.ParseBool(r.URL.Query().Get(config.Params.SearchNatural))
 	modelId, _ := strconv.ParseInt(r.URL.Query().Get(config.Params.ModelId), 10, 64)
 	if modelId > 0 && config.Routes.IdXorKey > 0 {
 		modelId = modelId ^ config.Routes.IdXorKey
@@ -101,9 +103,14 @@ var Search = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 	if amount == 0 {
 		amount = config.General.DefaultResultsPerPage
 	}
-	cacheKey := fmt.Sprintf("%s:%s:%d:%s:%d:%d:%s:%d:%d:%d:%s:%s:%s:%d",
+	isBot := internal.IsBot(r.Header.Get("User-Agent"))
+	cacheKey := fmt.Sprintf(
+		"%s:%s:%d:%s:%d:%d:%s:%d:%d:%d:%s:%s:%s:%t:%s:%t:%d",
 		hostName, langId, page, channelSlug, channelId,
-		modelId, modelSlug, durationFrom, durationTo, categoryId, categorySlug, sortBy, searchQuery, amount)
+		modelId, modelSlug, durationFrom, durationTo,
+		categoryId, categorySlug, sortBy, searchQuery,
+		isNatural, sortByTimeframe, isBot, amount,
+	)
 	for _, param := range config.General.CacheKeyQueryParams {
 		v := r.URL.Query().Get(param)
 		if v != "" {
@@ -113,7 +120,6 @@ var Search = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 	cacheKey = "search:" + helpers.Md5Hash(cacheKey)
 	ip := r.Context().Value(types.ContextKeyIp).(string)
 	groupId := internal.DetectCountryGroup(net.ParseIP(ip)).Id
-	userAgent := r.Header.Get("User-Agent")
 	var cacheTtl types.Duration
 	if config.CacheTimeouts.Search != nil {
 		cacheTtl = *config.CacheTimeouts.Search
@@ -127,37 +133,71 @@ var Search = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			cacheTtl = internal.Config.CacheTimeouts.SearchPagination
 		}
 	}
+	if isBot && !nocache {
+		if cachedHTML, found, _, err := db.GetCachedOnly(cacheKey); err == nil && found {
+			render.HTML(w, r, string(cachedHTML))
+			return
+		}
+	}
 	started := time.Now()
-	parsed, err := site.ParseTemplate("search", path, config, customContext, nocache, cacheKey, time.Duration(cacheTtl),
+	pageCacheTtl := time.Duration(cacheTtl)
+	if isBot {
+		pageCacheTtl = 0
+	}
+	parsed, err := site.ParseTemplate("search", path, config, customContext, nocache, cacheKey, pageCacheTtl,
 		func() (pongo2.Context, error) {
 			ctx := pongo2.Context{}
-			var results *types.ContentResults
+			var results = new(types.ContentResults)
 			var err error
-			results, _, err = api.Content(config, api.ContentParams{
-				Ip:           net.ParseIP(ip),
-				SearchQuery:  searchQuery,
-				IsNatural:    isNatural,
-				Lang:         langId,
-				Page:         page,
-				CategoryId:   categoryId,
-				CategorySlug: categorySlug,
-				ChannelId:    channelId,
-				ChannelSlug:  channelSlug,
-				ModelId:      modelId,
-				ModelSlug:    modelSlug,
-				Sort:         api.SortBy(sortBy),
-				Timeframe:    sortByTimeframe,
-				DurationGte:  durationFrom,
-				DurationLt:   durationTo,
-				UserAgent:    userAgent,
-				GroupId:      groupId,
-				Amount:       amount,
-			})
+			var response json.RawMessage
+			fetchSearchData := func() ([]byte, error) {
+				return api.ContentRaw(config, api.ContentParams{
+					Ip:           net.ParseIP(ip),
+					SearchQuery:  searchQuery,
+					IsNatural:    isNatural,
+					Lang:         langId,
+					Page:         page,
+					CategoryId:   categoryId,
+					CategorySlug: categorySlug,
+					ChannelId:    channelId,
+					ChannelSlug:  channelSlug,
+					ModelId:      modelId,
+					ModelSlug:    modelSlug,
+					Sort:         api.SortBy(sortBy),
+					Timeframe:    sortByTimeframe,
+					DurationGte:  durationFrom,
+					DurationLt:   durationTo,
+					IsBot:        isBot,
+					GroupId:      groupId,
+					Amount:       amount,
+				})
+			}
+			if isBot {
+				if !nocache {
+					response, _, _, err = db.GetCachedOnly(cacheKey + ":data")
+				}
+				if err != nil {
+					return ctx, err
+				}
+				if len(response) == 0 {
+					response, err = fetchSearchData()
+				}
+			} else {
+				response, err = db.GetCachedTimeout(cacheKey+":data", time.Duration(cacheTtl), time.Duration(cacheTtl), fetchSearchData, nocache)
+			}
+			if err != nil {
+				return ctx, err
+			}
+			err = json.Unmarshal(response, results)
 			if err != nil {
 				return ctx, err
 			}
 			if len(results.Items) == 0 && page > 1 {
-				return ctx, fmt.Errorf("not found")
+				return ctx, fmt.Errorf("gone")
+			}
+			for k := range results.Items {
+				results.Items[k].ThumbsHeight = results.Items[k].ThumbHeight
+				results.Items[k].ThumbsWidth = results.Items[k].ThumbWidth
 			}
 			ctx["search_query"] = searchQuery
 			ctx["content"] = results
@@ -173,6 +213,10 @@ var Search = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		log.Printf("Long processing search query \"%s\" of site %s: %v, user Agent: %s", searchQuery, hostName, elapsed, r.Header.Get("User-Agent"))
 	}
 	if err != nil {
+		if strings.Contains(err.Error(), "gone") || (page > 1 && strings.Contains(err.Error(), "not found")) {
+			RedirectToPage1(w, r, "search", "query", searchQuery)
+			return
+		}
 		if strings.Contains(err.Error(), "not found") {
 			Output404(w, r, err.Error())
 			return

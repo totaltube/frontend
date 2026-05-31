@@ -9,7 +9,6 @@ import (
 	"github.com/pkg/errors"
 )
 
-
 type tagDiluteNode struct {
 	what pongo2.IEvaluator // what array to dilute
 	with pongo2.IEvaluator // dilute with this array
@@ -26,7 +25,7 @@ func (node *tagDiluteNode) Execute(ctx *pongo2.ExecutionContext, tw pongo2.Templ
 		return err
 	}
 	if !what.CanSlice() {
-		return &pongo2.Error{Sender: "tag:dilute" ,OrigError: errors.New("source for dilute must be array")}
+		return &pongo2.Error{Sender: "tag:dilute", OrigError: errors.New("source for dilute must be array")}
 	}
 	sourceLength := what.Len()
 	with, err := node.with.Evaluate(ctx)
@@ -65,9 +64,9 @@ func (node *tagDiluteNode) Execute(ctx *pongo2.ExecutionContext, tw pongo2.Templ
 	if node.as == "" {
 		return &pongo2.Error{Sender: "tag:dilute", OrigError: errors.New("as not set")}
 	}
-	var result = make([]interface{}, 0, sourceLength+max)
-	var itemsToDilute = make([]interface{}, 0, int(math.Max(float64(sourceLength+max-from), 0)))
-	var itemsLeft = make([]interface{}, 0, int(math.Max(float64(sourceLength-to), 0)))
+	var result = make([]any, 0, sourceLength+max)
+	var itemsToDilute = make([]any, 0, int(math.Max(float64(sourceLength+max-from), 0)))
+	var itemsLeft = make([]any, 0, int(math.Max(float64(sourceLength-to), 0)))
 	what.Iterate(func(idx, count int, key, value *pongo2.Value) bool {
 		if idx < from {
 			result = append(result, key.Interface())

@@ -93,7 +93,6 @@ var Channel = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			cacheTtl = internal.Config.CacheTimeouts.ChannelPagination
 		}
 	}
-	userAgent := r.Header.Get("User-Agent")
 	parsed, err := site.ParseTemplate("channel", path, config, customContext, nocache, cacheKey, time.Duration(cacheTtl),
 		func() (pongo2.Context, error) {
 			ctx := pongo2.Context{}
@@ -130,7 +129,6 @@ var Channel = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					Timeframe:    sortByViewsTimeframe,
 					DurationGte:  durationGte,
 					DurationLt:   durationLt,
-					UserAgent:    userAgent,
 					GroupId:      groupId,
 					Amount:       amount,
 					Ip:           net.ParseIP(ip),
@@ -144,7 +142,7 @@ var Channel = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				return ctx, err
 			}
 			if len(results.Items) == 0 && page > 1 {
-				return ctx, fmt.Errorf("not found")
+				return ctx, fmt.Errorf("gone")
 			}
 			ctx["channel"] = channelInfo
 			ctx["content"] = results
@@ -156,6 +154,10 @@ var Channel = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			return ctx, nil
 		}, w, r)
 	if err != nil {
+		if strings.Contains(err.Error(), "gone") || (page > 1 && strings.Contains(err.Error(), "not found")) {
+			RedirectToPage1(w, r, "channel", "slug", channelSlug, "id", channelId)
+			return
+		}
 		if strings.Contains(err.Error(), "not found") {
 			if channelSlug != "" && config.General.DeletedTaxonomiesToSearch || internal.Config.General.DeletedTaxonomiesToSearch {
 				redirectType := 302

@@ -81,7 +81,6 @@ var Model = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			hostName, langId, page, sortBy, sortByViewsTimeframe, channelSlug, channelId,
 			modelId, modelSlug, durationFrom, durationTo, categoryId, categorySlug, groupId, amount),
 	)
-	userAgent := r.Header.Get("User-Agent")
 	var cacheTtl types.Duration
 	if config.CacheTimeouts.Model != nil {
 		cacheTtl = *config.CacheTimeouts.Model
@@ -132,7 +131,6 @@ var Model = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					Timeframe:    sortByViewsTimeframe,
 					DurationGte:  durationFrom,
 					DurationLt:   durationTo,
-					UserAgent:    userAgent,
 					GroupId:      groupId,
 					Amount:       amount,
 					Ip:           net.ParseIP(ip),
@@ -146,7 +144,7 @@ var Model = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				return ctx, err
 			}
 			if len(results.Items) == 0 && page > 1 {
-				return ctx, fmt.Errorf("not found")
+				return ctx, fmt.Errorf("gone")
 			}
 			ctx["model"] = modelInfo
 			ctx["content"] = results
@@ -158,6 +156,10 @@ var Model = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			return ctx, nil
 		}, w, r)
 	if err != nil {
+		if strings.Contains(err.Error(), "gone") || (page > 1 && strings.Contains(err.Error(), "not found")) {
+			RedirectToPage1(w, r, "model", "slug", modelSlug, "id", modelId)
+			return
+		}
 		if strings.Contains(err.Error(), "not found") {
 			if strings.Contains(err.Error(), "not found") {
 				if modelSlug != "" && config.General.DeletedTaxonomiesToSearch || internal.Config.General.DeletedTaxonomiesToSearch {

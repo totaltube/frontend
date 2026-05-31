@@ -1,7 +1,7 @@
 package site
 
-func ChunkSlice(slice []interface{}, chunkSize int) [][]interface{} {
-	var chunks [][]interface{}
+func ChunkSlice(slice []any, chunkSize int) [][]any {
+	var chunks [][]any
 	for i := 0; i < len(slice); i += chunkSize {
 		end := i + chunkSize
 		// necessary check to avoid slicing beyond

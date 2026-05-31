@@ -22,6 +22,12 @@ import (
 	"sersh.com/totaltube/frontend/internal"
 )
 
+func fixPageAndIdRoute(route string) string {
+	res := strings.ReplaceAll(route, "{page}", "{page:[0-9]+}")
+	res = strings.ReplaceAll(res, "{id}", "{id:[0-9]+}")
+	return res
+}
+
 func redirectToLanguageDomain(w http.ResponseWriter, r *http.Request, target *internal.LanguageDomainTarget, status int, hostName, reason string) {
 	if target == nil {
 		return
@@ -106,7 +112,7 @@ func LangHandlers(hr *chi.Mux, route string, siteConfig *types.Config, handler h
 		if len(preparedRoute) > 1 {
 			preparedRoute = strings.TrimSuffix(preparedRoute, "/")
 		}
-		hr.Handle(preparedRoute, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hr.Handle(fixPageAndIdRoute(preparedRoute), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			currentHost := internal.NormalizeHost(r.Host)
 
 			// Fix for Dedicated Domains falling back to Main Router...
@@ -219,7 +225,7 @@ func LangHandlers(hr *chi.Mux, route string, siteConfig *types.Config, handler h
 	}
 	// And route to detect lang
 	if route == siteConfig.Routes.TopCategories {
-		hr.Handle(route, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hr.Handle(fixPageAndIdRoute(route), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			langCookie, _ := r.Cookie(internal.Config.General.LangCookie)
 			hostName := r.Context().Value(types.ContextKeyHostName).(string)
 			// If on language-specific domain without cookie, redirect to default domain for lang detection
@@ -277,7 +283,7 @@ func LangHandlers(hr *chi.Mux, route string, siteConfig *types.Config, handler h
 			if ref := r.Header.Get("Referer"); ref != "" && !siteConfig.General.DisableCategoriesRedirect {
 				if u, err := url.Parse(ref); err == nil &&
 					strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.") != hostName &&
-					!botDetector.IsBot(r.Header.Get("User-Agent")) {
+					!internal.IsBot(r.Header.Get("User-Agent")) {
 					var s = strings.ToLower(u.Path + " " + u.RawQuery)
 					if categories, err := db.GetCachedTopCategories(siteConfig, hostName, groupId); err == nil {
 						for _, cat := range categories.Items {
@@ -315,9 +321,13 @@ func LangHandlers(hr *chi.Mux, route string, siteConfig *types.Config, handler h
 				}
 			}
 			isDedicatedAndCorrect := false
+			var targetDomain *internal.LanguageDomainTarget
 			if d, ok := siteConfig.LanguageDomains[lang.Id]; ok {
-				if target, ok := internal.ParseLanguageDomainTarget(d); ok && target.IsDedicated && target.NormalizedHost == hostName {
-					isDedicatedAndCorrect = true
+				if target, ok := internal.ParseLanguageDomainTarget(d); ok {
+					if target.IsDedicated && target.NormalizedHost == hostName {
+						isDedicatedAndCorrect = true
+					}
+					targetDomain = target
 				}
 			}
 
@@ -327,6 +337,22 @@ func LangHandlers(hr *chi.Mux, route string, siteConfig *types.Config, handler h
 				middlewares.BadBotMiddleware(handler).ServeHTTP(w, r.WithContext(ctx))
 				return
 			}
+
+			if targetDomain != nil && targetDomain.IsDedicated {
+				// Redirect to dedicated domain without prefix
+				redirectUri = targetDomain.Scheme + targetDomain.Host + r.URL.Path
+				if qs := r.URL.RawQuery; qs != "" {
+					redirectUri = redirectUri + "?" + qs
+				}
+				w.Header().Add("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+				w.Header().Add("Pragma", "no-cache")
+				http.Redirect(w, r, redirectUri, http.StatusFound)
+				if internal.Config.General.EnableAccessLog {
+					log.Println("Dedicated Redirect", hostName, 302, redirectUri)
+				}
+				return
+			}
+
 			redirectUri = strings.ReplaceAll(redirectUri, "{route}", route)
 			if qs := r.URL.RawQuery; qs != "" {
 				redirectUri = redirectUri + "?" + qs
@@ -339,7 +365,7 @@ func LangHandlers(hr *chi.Mux, route string, siteConfig *types.Config, handler h
 			}
 		}))
 	} else {
-		hr.Handle(route, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hr.Handle(fixPageAndIdRoute(route), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			langCookie, _ := r.Cookie(internal.Config.General.LangCookie)
 			// If on language-specific domain without cookie, redirect to default domain for lang detection
 			if langCookie == nil && len(siteConfig.LanguageDomains) > 0 {
@@ -390,9 +416,13 @@ func LangHandlers(hr *chi.Mux, route string, siteConfig *types.Config, handler h
 			redirectUri = strings.ReplaceAll(redirectUri, "{route}", uri)
 			isDedicatedAndCorrect := false
 			currentHost := internal.NormalizeHost(r.Host)
+			var targetDomain *internal.LanguageDomainTarget
 			if d, ok := siteConfig.LanguageDomains[lang.Id]; ok {
-				if target, ok := internal.ParseLanguageDomainTarget(d); ok && target.IsDedicated && target.NormalizedHost == currentHost {
-					isDedicatedAndCorrect = true
+				if target, ok := internal.ParseLanguageDomainTarget(d); ok {
+					if target.IsDedicated && target.NormalizedHost == currentHost {
+						isDedicatedAndCorrect = true
+					}
+					targetDomain = target
 				}
 			}
 
@@ -402,6 +432,22 @@ func LangHandlers(hr *chi.Mux, route string, siteConfig *types.Config, handler h
 				middlewares.BadBotMiddleware(handler).ServeHTTP(w, r.WithContext(ctx))
 				return
 			}
+
+			if targetDomain != nil && targetDomain.IsDedicated {
+				// Redirect to dedicated domain without prefix
+				redirectUri = targetDomain.Scheme + targetDomain.Host + r.URL.Path
+				if qs := r.URL.RawQuery; qs != "" {
+					redirectUri = redirectUri + "?" + qs
+				}
+				w.Header().Add("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+				w.Header().Add("Pragma", "no-cache")
+				http.Redirect(w, r, redirectUri, http.StatusFound)
+				if internal.Config.General.EnableAccessLog {
+					log.Println("Dedicated Redirect to ", redirectUri)
+				}
+				return
+			}
+
 			if r.URL.RawQuery != "" {
 				redirectUri += "?" + r.URL.RawQuery
 			}

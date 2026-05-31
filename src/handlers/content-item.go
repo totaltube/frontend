@@ -82,7 +82,7 @@ var ContentItem = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) 
 			case config.Params.CountPosition:
 				rotationParams.Position, _ = strconv.ParseInt(param_parts[1], 10, 64)
 			case config.Params.RotationTrade:
-				useTrade = true
+				useTrade, _ = strconv.ParseBool(param_parts[1])
 			case config.Params.Skim:
 				rotationParams.Skim = param_parts[1]
 			}
@@ -108,6 +108,10 @@ var ContentItem = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) 
 	relatedAmount := config.General.ContentRelatedAmount
 	ip := r.Context().Value(types.ContextKeyIp).(string)
 	groupId := internal.DetectCountryGroup(net.ParseIP(ip)).Id
+	commentPage, _ := strconv.Atoi(r.URL.Query().Get(config.Params.CommentPage))
+	if commentPage < 1 {
+		commentPage = 1
+	}
 	customContext := generateCustomContext(w, r, "content-item")
 	params := customContext["params"].(map[string]string)
 	relatedTitleTranslated := config.Related.TitleTranslated
@@ -190,7 +194,7 @@ var ContentItem = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) 
 			cacheKey += fmt.Sprintf(":%s:%s", param, v)
 		}
 	}
-	cacheKey = "content-item:" + helpers.Md5Hash(cacheKey)
+	cacheKey = "content-item:" + helpers.Md5Hash(cacheKey) + fmt.Sprintf(":cp%d", commentPage)
 	var cacheTtl types.Duration
 	if config.CacheTimeouts.ContentItem != nil {
 		cacheTtl = *config.CacheTimeouts.ContentItem
@@ -260,6 +264,7 @@ var ContentItem = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) 
 			ctx["params"] = params
 			ctx["content_item"] = results
 			ctx["related"] = results.Related
+			ctx["comment_page"] = commentPage
 			return ctx, nil
 		}, w, r)
 	if err != nil {
@@ -271,7 +276,7 @@ var ContentItem = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		if strings.Contains(err.Error(), "not found") {
-			log.Println("content item not found", slug, id, hostName, r.Header.Get("Referer"), r.Header.Get("User-Agent"), langId, ip, r.URL.String())
+			//log.Println("content item not found", slug, id, hostName, r.Header.Get("Referer"), r.Header.Get("User-Agent"), langId, ip, r.URL.String())
 			Output404(w, r, err.Error())
 			return
 		}

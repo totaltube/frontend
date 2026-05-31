@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/jpillora/overseer"
 
@@ -43,9 +44,15 @@ func server(_ overseer.State) {
 	geoip.InitGeoIP(internal.Config.Database.Path, internal.Config.General.GeoipUrl)
 	log.Println("Initializing router...")
 	app := InitRouter()
+	srv := &http.Server{
+		Addr:              fmt.Sprintf(":%d", internal.Config.General.Port),
+		Handler:           app,
+		IdleTimeout:       30 * time.Second,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
 	go func() {
 		log.Println("Running totaltube-frontend on port", internal.Config.General.Port)
-		err := http.ListenAndServe(fmt.Sprintf(":%d", internal.Config.General.Port), app)
+		err := srv.ListenAndServe()
 		if err != nil {
 			fmt.Println(err)
 		}

@@ -77,7 +77,7 @@ var TopContent = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				return ctx, err
 			}
 			if len(results.Items) == 0 && page > 1 {
-				return ctx, fmt.Errorf("not found")
+				return ctx, fmt.Errorf("gone")
 			}
 			if page == 1 {
 				ctx["count"] = true
@@ -94,6 +94,10 @@ var TopContent = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			return ctx, nil
 		}, w, r)
 	if err != nil {
+		if strings.Contains(err.Error(), "gone") || (page > 1 && strings.Contains(err.Error(), "not found")) {
+			RedirectToPage1(w, r, "top_content")
+			return
+		}
 		if strings.Contains(err.Error(), "not found") {
 			Output404(w, r, err.Error())
 			return
@@ -107,8 +111,8 @@ var TopContent = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 	render.HTML(w, r, string(parsed))
 })
 
-func getTopContentFunc(config *types.Config, langId string, groupId int64) func(args ...interface{}) *types.ContentResults {
-	return func(args ...interface{}) *types.ContentResults {
+func getTopContentFunc(config *types.Config, langId string, groupId int64) func(args ...any) *types.ContentResults {
+	return func(args ...any) *types.ContentResults {
 		parsingName := true
 		var page int64 = 1
 		curName := ""

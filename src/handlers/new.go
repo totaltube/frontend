@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -51,7 +52,8 @@ var New = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 	durationFrom, _ := strconv.ParseInt(r.URL.Query().Get(config.Params.DurationGte), 10, 64)
 	durationTo, _ := strconv.ParseInt(r.URL.Query().Get(config.Params.DurationLt), 10, 64)
 	ip := r.Context().Value(types.ContextKeyIp).(string)
-	groupId := internal.DetectCountryGroup(net.ParseIP(ip)).Id
+	parsedIp := net.ParseIP(ip)
+	groupId := internal.DetectCountryGroup(parsedIp).Id
 	customContext := generateCustomContext(w, r, "new")
 	amount := config.General.DefaultResultsPerPage
 	cacheKey := "new:" + helpers.Md5Hash(
@@ -59,7 +61,6 @@ var New = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			hostName, langId, page, channelSlug, channelId,
 			modelId, modelSlug, durationFrom, durationTo, categoryId, categorySlug, groupId, amount),
 	)
-	userAgent := r.Header.Get("User-Agent")
 	var cacheTtl types.Duration
 	if config.CacheTimeouts.New != nil {
 		cacheTtl = *config.CacheTimeouts.New
@@ -91,9 +92,8 @@ var New = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					Sort:         api.SortBy(sortBy),
 					DurationGte:  durationFrom,
 					DurationLt:   durationTo,
-					UserAgent:    userAgent,
 					GroupId:      groupId,
-					Ip:           net.ParseIP(ip),
+					Ip:           parsedIp,
 					Amount:       amount,
 				})
 			}, nocache)
@@ -106,8 +106,15 @@ var New = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				return ctx, err
 			}
 			if len(results.Items) == 0 && page > 1 {
-				return ctx, fmt.Errorf("not found")
+				return ctx, fmt.Errorf("gone")
 			}
+			// Keep deterministic display order even if upstream/cache returns mixed items.
+			sort.SliceStable(results.Items, func(i, j int) bool {
+				if results.Items[i].Dated.Equal(results.Items[j].Dated) {
+					return results.Items[i].Id > results.Items[j].Id
+				}
+				return results.Items[i].Dated.After(results.Items[j].Dated)
+			})
 			ctx["content"] = results
 			ctx["total"] = results.Total
 			ctx["from"] = int64(results.From)
@@ -117,6 +124,10 @@ var New = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			return ctx, nil
 		}, w, r)
 	if err != nil {
+		if strings.Contains(err.Error(), "gone") || (page > 1 && strings.Contains(err.Error(), "not found")) {
+			RedirectToPage1(w, r, "new")
+			return
+		}
 		if strings.Contains(err.Error(), "not found") {
 			Output404(w, r, err.Error())
 			return

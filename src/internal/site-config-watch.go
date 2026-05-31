@@ -8,34 +8,134 @@ import (
 	"sync"
 	"time"
 
+	"sersh.com/totaltube/frontend/internal/watcher"
 	"sersh.com/totaltube/frontend/types"
 
 	"github.com/BurntSushi/toml"
-	"github.com/rjeczalik/notify"
 )
 
 var configsMap = make(map[string]*types.Config)
 var configsMutex sync.RWMutex
 
-func GetConfig(configPath string, updateConfig func(config *types.Config, configSource string) error) *types.Config {
+var configReloadHook func(configPath string, cfg *types.Config)
+var configReloadHookMu sync.RWMutex
+
+// SetConfigReloadHook sets a callback fired after a watched site config has been
+// successfully reloaded and stored in configsMap.
+func SetConfigReloadHook(hook func(configPath string, cfg *types.Config)) {
+	configReloadHookMu.Lock()
+	defer configReloadHookMu.Unlock()
+	configReloadHook = hook
+}
+
+func notifyConfigReload(configPath string, cfg *types.Config) {
+	configReloadHookMu.RLock()
+	hook := configReloadHook
+	configReloadHookMu.RUnlock()
+	if hook == nil {
+		return
+	}
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("config reload hook panic for %q: %v", configPath, r)
+			}
+		}()
+		hook(configPath, cfg)
+	}()
+}
+
+func startConfigWatcher(configPath string, updateConfig func(config *types.Config, configSource string) error) {
+	go func() {
+		var m sync.Mutex
+		var lastChange time.Time
+		watchDir := filepath.Dir(configPath)
+
+		watcher.Watch(watchDir, func(p string) {
+			if filepath.Base(p) != "config.toml" && filepath.Base(p) != "config-translations.toml" {
+				return
+			}
+			m.Lock()
+			lastChange = time.Now()
+			m.Unlock()
+
+			// 1.5 seconds after last change we reload the config
+			go func() {
+				time.Sleep(time.Millisecond * 1500)
+				m.Lock()
+				defer m.Unlock()
+				if !lastChange.After(time.Now().Add(-time.Millisecond * 1500)) {
+					// reload config
+					lastChange = time.Now()
+					newConfig, newConfigSource, err := readConfig(configPath)
+					if err != nil {
+						log.Println("error reading config source at", configPath, err)
+						return
+					}
+					go func() {
+						if err := updateConfig(newConfig, newConfigSource); err != nil {
+							log.Println("error updating config at", configPath, err)
+						}
+					}()
+					configsMutex.Lock()
+					configsMap[configPath] = newConfig
+					configsMutex.Unlock()
+					notifyConfigReload(configPath, newConfig)
+					log.Println("config file " + configPath + " reloaded")
+				}
+			}()
+		})
+	}()
+}
+
+func applyGlobalConfigDefaults(config *types.Config) {
+	for k, v := range Config.Custom {
+		if _, ok := config.Custom[k]; !ok {
+			config.Custom[k] = v
+		}
+	}
+}
+
+func GetConfigAndWatchSafe(configPath string, updateConfig func(config *types.Config, configSource string) error) (*types.Config, error) {
+	config, _, err := readConfig(configPath)
+	if err != nil {
+		return nil, err
+	}
+
+	applyGlobalConfigDefaults(config)
+
 	configsMutex.Lock()
+	configsMap[configPath] = config
+	configsMutex.Unlock()
+
+	startConfigWatcher(configPath, updateConfig)
+	return config, nil
+}
+
+func GetConfig(configPath string, updateConfig func(config *types.Config, configSource string) error) *types.Config {
+	configsMutex.RLock()
 	if config, ok := configsMap[configPath]; ok {
-		configsMutex.Unlock()
+		configsMutex.RUnlock()
 		return config
 	}
-	configsMutex.Unlock()
+	configsMutex.RUnlock()
 	return GetConfigAndWatch(configPath, updateConfig)
 }
 
 func readConfig(configPath string) (config *types.Config, configSource string, err error) {
 	config = types.NewConfig()
-	config.Hostname = filepath.Base(filepath.Dir(configPath))
+	configDir := filepath.Dir(configPath)
+	if realPath, err := filepath.EvalSymlinks(configDir); err == nil {
+		configDir = realPath
+	}
+	config.Hostname = filepath.Base(configDir)
 	configSourceBytes, err := os.ReadFile(configPath)
 	if err != nil {
 		log.Println("error reading config at", configPath, err)
 		return
 	}
 	configSource = string(configSourceBytes)
+	config.General.AuthUrl = Config.General.AuthUrl
 	if _, err = toml.DecodeFile(configPath, config); err != nil {
 		log.Println("error decoding config at", configPath, err)
 		return
@@ -88,92 +188,9 @@ func readConfig(configPath string) (config *types.Config, configSource string, e
 }
 
 func GetConfigAndWatch(configPath string, updateConfig func(config *types.Config, configSource string) error) *types.Config {
-	config, configSource, err := readConfig(configPath)
+	config, err := GetConfigAndWatchSafe(configPath, updateConfig)
 	if err != nil {
 		log.Fatalln("error reading config source at", configPath, err)
 	}
-	go func() {
-		if err := updateConfig(config, configSource); err != nil {
-			log.Println("error updating config at", configPath, err)
-		}
-	}()
-
-	for k, v := range Config.Custom {
-		if _, ok := config.Custom[k]; !ok {
-			config.Custom[k] = v
-		}
-	}
-	configsMutex.Lock()
-	configsMap[configPath] = config
-	configsMutex.Unlock()
-	go func() {
-		var m sync.Mutex
-		var lastChange time.Time
-		watchDir := filepath.Dir(configPath)
-		for {
-			// Check if directory still exists before watching
-			if _, err := os.Stat(watchDir); os.IsNotExist(err) {
-				log.Printf("config directory %s no longer exists, stopping watch", watchDir)
-				break
-			}
-			func() {
-				defer func() {
-					if r := recover(); r != nil {
-						log.Printf("error in config file watching routine: %+v", r)
-						time.Sleep(time.Second * 30)
-					}
-				}()
-				c := make(chan notify.EventInfo, 1)
-				if err := notify.Watch(watchDir, c, notify.Write, notify.Remove); err != nil {
-					// Check if directory was deleted
-					if _, statErr := os.Stat(watchDir); os.IsNotExist(statErr) {
-						log.Printf("config directory %s was deleted, stopping watch", watchDir)
-						return
-					}
-					log.Panicln(configPath, err)
-				}
-				defer notify.Stop(c)
-				// waiting for signal of file changing
-				for {
-					info := <-c
-					// Check if directory was deleted
-					if _, err := os.Stat(watchDir); os.IsNotExist(err) {
-						log.Printf("config directory %s was deleted, stopping watch", watchDir)
-						return
-					}
-					if filepath.Base(info.Path()) == "config.toml" || filepath.Base(info.Path()) == "config-translations.toml" {
-						break
-					}
-				}
-				m.Lock()
-				lastChange = time.Now()
-				m.Unlock()
-				// 1.5 seconds after last change we reload the config
-				go func() {
-					time.Sleep(time.Millisecond * 1500)
-					m.Lock()
-					defer m.Unlock()
-					if !lastChange.After(time.Now().Add(-time.Millisecond * 1500)) {
-						// reload config
-						lastChange = time.Now()
-						newConfig, newConfigSource, err := readConfig(configPath)
-						if err != nil {
-							log.Println("error reading config source at", configPath, err)
-							return
-						}
-						go func() {
-							if err := updateConfig(newConfig, newConfigSource); err != nil {
-								log.Println("error updating config at", configPath, err)
-							}
-						}()
-						configsMutex.Lock()
-						configsMap[configPath] = newConfig
-						configsMutex.Unlock()
-						log.Println("config file " + configPath + " reloaded")
-					}
-				}()
-			}()
-		}
-	}()
 	return config
 }

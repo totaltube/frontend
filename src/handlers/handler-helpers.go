@@ -30,7 +30,6 @@ func generateCustomContext(_ http.ResponseWriter, r *http.Request, templateName 
 	config := r.Context().Value(types.ContextKeyConfig).(*types.Config)
 	hostName := r.Context().Value(types.ContextKeyHostName).(string)
 	langId := r.Context().Value(types.ContextKeyLang).(string)
-	refreshTranslations := r.URL.Query().Get(config.Params.Nocache) == "3"
 	page, _ := strconv.ParseInt(helpers.FirstNotEmpty(chi.URLParam(r, "page"), r.URL.Query().Get(config.Params.Page), "1"), 10, 16)
 	if page <= 0 {
 		page = 1
@@ -141,6 +140,8 @@ func generateCustomContext(_ http.ResponseWriter, r *http.Request, templateName 
 		route = config.Routes.Models
 	case "content-item":
 		route = config.Routes.ContentItem
+	case "static-page":
+		route = config.Routes.StaticPage
 	case "fake-player":
 		route = config.Routes.FakePlayer
 	case "video-embed":
@@ -249,27 +250,26 @@ func generateCustomContext(_ http.ResponseWriter, r *http.Request, templateName 
 	var countryGroup = internal.DetectCountryGroup(net.ParseIP(ip))
 	groupId := countryGroup.Id
 	customContext := pongo2.Context{
-		"page_template":       templateName,
-		"lang":                internal.GetLanguage(langId),
-		"ip":                  ip,
-		"uri":                 uri,
-		"user_agent":          userAgent,
-		"nocache":             nocache,
-		"languages":           internal.GetLanguages(config),
-		"page":                page,
-		"host":                hostName,
-		"params":              params,
-		"query":               query,
-		"querystring":         queryString,
-		"headers":             headers,
-		"cookies":             cookies,
-		"canonical_query":     canonicalQuery,
-		"config":              config,
-		"global_config":       internal.Config,
-		"route":               route,
-		"country_group":       countryGroup,
-		"group_id":            countryGroup.Id,
-		"refreshTranslations": refreshTranslations,
+		"page_template":   templateName,
+		"lang":            internal.GetLanguage(langId),
+		"ip":              ip,
+		"uri":             uri,
+		"user_agent":      userAgent,
+		"nocache":         nocache,
+		"languages":       internal.GetLanguages(config),
+		"page":            page,
+		"host":            hostName,
+		"params":          params,
+		"query":           query,
+		"querystring":     queryString,
+		"headers":         headers,
+		"cookies":         cookies,
+		"canonical_query": canonicalQuery,
+		"config":          config,
+		"global_config":   internal.Config,
+		"route":           route,
+		"country_group":   countryGroup,
+		"group_id":        countryGroup.Id,
 		"parse_ua": func(ua ...string) useragent.UserAgent {
 			if len(ua) > 0 {
 				return useragent.Parse(ua[0])
@@ -277,9 +277,11 @@ func generateCustomContext(_ http.ResponseWriter, r *http.Request, templateName 
 			return useragent.Parse(r.UserAgent())
 		},
 		"get_content":         getContentFunc(config, langId, userAgent, ip, groupId),
+		"get_static_pages":    getStaticPagesFunc(config, langId, userAgent, ip, groupId),
 		"get_top_content":     getTopContentFunc(config, langId, groupId),
 		"get_top_categories":  getTopCategoriesFunc(config, langId, groupId),
 		"get_content_item":    getContentItemFunc(config, langId, groupId, nocache),
+		"get_static_page":     getStaticPageFunc(config, langId, groupId, nocache),
 		"get_models_list":     getModelsListFunc(config, langId, int64(config.General.ModelsPerPage), groupId),
 		"get_categories_list": getCategoriesListFunc(config, langId, 100, groupId),
 		"get_channels_list":   getChannelsListFunc(config, langId, 100, groupId),
@@ -295,7 +297,7 @@ func generateCustomContext(_ http.ResponseWriter, r *http.Request, templateName 
 			}
 			return idInt
 		},
-		"add_random_content": func(items []*types.ContentResult, amount ...interface{}) []*types.ContentResult {
+		"add_random_content": func(items []*types.ContentResult, amount ...any) []*types.ContentResult {
 			var amt int64 = 0
 			if len(amount) > 0 {
 				amt, _ = strconv.ParseInt(fmt.Sprintf("%v", amount[0]), 10, 64)
@@ -307,11 +309,10 @@ func generateCustomContext(_ http.ResponseWriter, r *http.Request, templateName 
 				return items
 			}
 			results, _, err := api.Content(config, api.ContentParams{
-				Ip:        net.ParseIP(ip),
-				UserAgent: userAgent,
-				Lang:      langId,
-				Amount:    amt - int64(len(items)),
-				Sort:      api.SortRandNoPaging,
+				Ip:     net.ParseIP(ip),
+				Lang:   langId,
+				Amount: amt - int64(len(items)),
+				Sort:   api.SortRandNoPaging,
 			})
 			if err != nil {
 				log.Println(err)
@@ -343,12 +344,39 @@ func generateCustomContext(_ http.ResponseWriter, r *http.Request, templateName 
 	return customContext
 }
 
+func RedirectToPage1(w http.ResponseWriter, r *http.Request, routeName string, linkArgs ...any) {
+	config := r.Context().Value(types.ContextKeyConfig).(*types.Config)
+	hostName := r.Context().Value(types.ContextKeyHostName).(string)
+	langId := r.Context().Value(types.ContextKeyLang).(string)
+	link := site.GetLink(routeName, config, hostName, langId, false, linkArgs...)
+	// Parse the generated link and append original query params (except page)
+	parsed, err := url.Parse(link)
+	if err == nil {
+		q := parsed.Query()
+		for key, vals := range r.URL.Query() {
+			if key == config.Params.Page {
+				continue
+			}
+			q.Set(key, vals[0])
+		}
+		parsed.RawQuery = q.Encode()
+		link = parsed.String()
+	}
+	http.Redirect(w, r, link, http.StatusMovedPermanently)
+}
+
 func Output404(w http.ResponseWriter, r *http.Request, errMessage string) {
 	path := r.Context().Value(types.ContextKeyPath).(string)
 	config := r.Context().Value(types.ContextKeyConfig).(*types.Config)
 	nocache, _ := strconv.ParseBool(r.URL.Query().Get(config.Params.Nocache))
 	hostName := r.Context().Value(types.ContextKeyHostName).(string)
 	langId := r.Context().Value(types.ContextKeyLang).(string)
+	ip := r.Context().Value(types.ContextKeyIp).(string)
+	if config.Hostname != hostName {
+		log.Printf("404 %s (config hostname: %s) %s ip=%s %s referer=%s: %s", hostName, config.Hostname, langId, ip, r.RequestURI, r.Referer(), errMessage)
+	} else {
+		log.Printf("404 %s %s ip=%s %s referer=%s: %s", hostName, langId, ip, r.RequestURI, r.Referer(), errMessage)
+	}
 	customContext := generateCustomContext(w, r, "404")
 	customContext["error"] = errMessage
 	cacheKey := fmt.Sprintf("404:%s:%s:%s", hostName, langId, helpers.Md5Hash(errMessage))

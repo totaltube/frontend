@@ -9,6 +9,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/render"
 	"sersh.com/totaltube/frontend/api"
+	"sersh.com/totaltube/frontend/internal"
 	"sersh.com/totaltube/frontend/types"
 )
 
@@ -32,7 +33,7 @@ var Rating = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Function which return json at the end.
 		render.JSON(w, r, M{"success": true})
 	}
-	if botDetector.IsBot(r.Header.Get("User-Agent")) {
+	if internal.IsBot(r.Header.Get("User-Agent")) {
 		// Do not count anything for bots
 		returnFunc()
 		return

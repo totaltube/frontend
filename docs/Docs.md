@@ -3,6 +3,7 @@
 Glossary
 * [Server Configuration and Deployment](#server-configuration-and-deployment)
 * [Global Configuration](#global-configuration)
+* [Comments System](#comments-system)
 * [Command Line Interface](#command-line-interface)
 * [HTTPS Configuration](#https-configuration)
 * [Site configuration](#site-configuration)
@@ -87,7 +88,37 @@ top_content = "3 minutes" # Cache timeout for top content
 top_content_pagination = "30 minutes" # Cache timeout for top content pagination
 top_categories = "3 minutes" # Cache timeout for top categories
 top_categories_pagination = "30 minutes" # Cache timeout for top categories pagination
+
+[comments]
+items_per_page = 30 # Number of comments per page
+max_replies = 200 # Maximum number of replies to fetch per comment
+separate_comments_by_lang = false # Keep comments separate per language
+separate_comments_by_site = true # Keep comments separate per site
+admin_emails = ["admin@example.com"] # List of admin email addresses for comment moderation
 ```
+
+### Comments System
+
+The comments system supports user comments on content items with the following features:
+
+**Authentication**: Users authenticate via JWT tokens passed in the `X-Comment-Token` header. The token is obtained from the Totaltube Global authentication service.
+
+**Admin Privileges**: Users with emails listed in `[comments].admin_emails` have special privileges:
+- Can delete any comment (not just their own)
+- See full content of deleted comments (non-admins see placeholders)
+
+**API Endpoints** (mounted at `/api-comments` by default):
+- `GET /list` - List comments for content
+- `GET /thread` - Get replies thread for a comment
+- `POST /add` - Add new comment
+- `POST /delete` - Delete comment (own comment for regular users, any comment for admins)
+- `POST /{commentId}/like` - Like a comment
+- `POST /{commentId}/dislike` - Dislike a comment
+
+**Deleted Comments**: 
+- Comments with `status=deleted` and no replies are hidden
+- Comments with `status=deleted` but with replies remain visible as placeholders to preserve thread context
+- Non-admin users see placeholder text/avatars instead of original content
 
 ### Host routing behavior
 
@@ -150,6 +181,9 @@ models = "/porstar-list" # URL of models page
 category = "/category/{slug}" # URL of category page, must have {slug} or {id} param
 channel = "/channel/{slug}" # URL of channel page, must have {slug} or {id} param
 content_item = "/content/{category}/{slug}" # URL of content item page, must have {slug} or {id} param. Can have {category} param - main category of content, optional
+static_page = "/blog-page/{slug}" # URL of static page, must have {slug} or {id} param
+static_pages = "/blog-pages" # URL of static pages list
+static_pages_pagination = "/blog-pages/{page}" # URL of static pages list with pagination
 fake_player = "/player/{slug}" # URL of fake video player, can have {slug} or {id} param
 video_embed = "/embed/{slug}" # URL of video embed for hosted video
 dmca = "/dmca" # dmca report uri
@@ -503,7 +537,8 @@ models_amount = 100 # num top models links to place in sitemap
 channels_amount = 100 # num top channels links to place in sitemap
 searches_amount = 100 # num top searches links to place in sitemap
 last_videos_amount = 500 # num last videos links to place in sitemap
-# for all these categories_amount, models_amount, etc.. if you set to 0, these links will not be added to sitemap.
+static_pages_amount = 100 # num static page links to place in sitemap. Set 0 to disable static pages in sitemap.
+# for all these categories_amount, models_amount, static_pages_amount, etc.. if you set to 0, these links will not be added to sitemap.
 ```
 In `[custom]` section you can define some custom options, which will be available in templates as config.Custom.your_option. Example:
 ```toml
@@ -524,6 +559,9 @@ Example:
 ```toml
 [cache_timeouts]
 content_item = "1 hour"
+static_page = "1 hour"
+static_pages = "1 hour"
+static_pages_pagination = "1 hour"
 search = "1 hour"
 search_pagination = "1 hour"
 ```
@@ -537,6 +575,8 @@ Template names:
 * `category.twig` - for category page
 * `channel.twig` - for channel page
 * `content-item` - for page showing content item (video or gallery)
+* `static-page.twig` - for a single static page, served by `static_page` route (default `/blog-page/{slug}`)
+* `static-pages.twig` - for static pages list, served by `static_pages` / `static_pages_pagination` routes (default `/blog-pages`, `/blog-pages/{page}`)
 * `fake-player.twig` - if `fake_video_page` config option is true this template will serve fake video page for content of type `video-link`, which should show fake video with link to actual video on other site.
 * `long.twig` - for video sorted by duration
 * `model.twig` - for model page (content belongs to particular model)
@@ -597,6 +637,23 @@ First argument can be not URL, but special word to fetch some data from Totaltub
   {% for item in fetched_content.Items %}
     ...
   {% endfor %}
+  {% endfetch %}
+  ```
+* `"static_pages"`: fetch static pages from minion API. Available params:
+  * `cache` - cache timeout in seconds.
+  * `lang` - language to fetch static pages for. Default - current requested page language or "en".
+  * `amount` - amount of static pages to fetch on one page. Default 100.
+  * `page` - page number to fetch from 1. Default 1.
+  * `sort` - sort order, for example `"dated"`.
+  * `timeframe` - timeframe for sort modes that support it.
+  * `search_query` - search static pages by text.
+
+  Result data will be in variable `static_pages`. The type is [ContentResults](Types.md#contentresults) with items of type [ContentResult](Types.md#contentresult). Example:
+  ```django
+  {% fetch "static_pages", amount = 10, page = 1, sort = "dated", cache = 300 %}
+    {% for item in static_pages.Items %}
+      <a href="{% link "static_page", slug = item.Slug, id = item.Id %}">{{ item.Title }}</a>
+    {% endfor %}
   {% endfetch %}
   ```
 * `"categories"`: fetch categories from minion API. Available params:
@@ -683,6 +740,7 @@ Examples of `link` tag:
 ```django
 <a href="{% link "search", query = "some query" %}">Link to search page to find some query</a>
 <a href="{% link "model", slug = "eva" %}">Link to model with slug eva</a>
+<a href="{% link "static_page", slug = "about-us" %}">Link to static page</a>
 <a href="{% link "category", slug = "red", out = true, with_trade = true %}">Link to category red with click count and via trade script</a>
 ```
 
@@ -900,6 +958,14 @@ It's deferred translate, so if the text is not translated yet, it will show untr
   * `"related_amount"` - amount of related content to get
   * `"orfl"` - means "Omit related for link ". If set to true and content is of type `"video-link"`, the related content will not be fetched.
   The result is of type [ContentItemResult](Types.md#contentitemresult)
+* `get_static_page` - function to get one static page from Totaltube "minion" API. It accepts variable amount of params as pairs where first is param name and second is param value. Possible param names are:
+  * `"lang"` - language of static page, defaults to current page language.
+  * `"id"` - id of static page (either `id` or `slug` is required)
+  * `"slug"` - slug of static page (either `id` or `slug` is required)
+  * `"group_id"` - country group id override.
+  * `"cache"` - cache timeout in seconds.
+  The result is of type [ContentItemResult](Types.md#contentitemresult) with `Type == "static-page"`.
+* `get_static_pages` - function to get a paginated list of static pages. It accepts variable amount of params as pairs where first is param name and second is param value. Possible param names are `"lang"`, `"page"`, `"amount"`, `"sort"`, `"timeframe"`, `"search_query"` and `"group_id"`. The result is of type [ContentResults](Types.md#contentresults).
 * `get_models_list` - function to get models list. It accepts variable amount of params as pairs where first is param name and second is param value. Possible param names are `"lang"`, `"page"`, `"amount"`, `"sort"` (can be `"title"`, `"total"`, `"popular"`), `"search_query"` (to search model by chars in the name). The result is of type [ModelResults](Types.md#modelresults)
 * `get_categories_list` - function to get categories list. It accepts variable amount of params as pairs where first is param name and second is param value. Possible param names are `"lang"`, `"page"`, `"amount"`, `"sort"` (can be `"title"`, `"total"`, `"popular"`). The result is of type [CategoryResults](Types.md#categoryresults).
 * `get_channels_list` - function to get channels list. It accepts variable amount of params as pairs where first is param name and second is param value. Possible param names are `"lang"`, `"page"`, `"amount"`, `"sort"` (can be `"title"`, `"total"`, `"popular"`). The result is of type [ChannelResults](Types.md#channelresults)
@@ -949,7 +1015,7 @@ if (ua.Mobile) {
 * `now` - holds current time
 * `cookies` - object with surfer's cookies with field name as cookie name and field value as cookie value. Useful only with `{% dynamic %}` tag.
 * `headers` - object with surfer request headers. Useful only with `{% dynamic %}` tag.
-* `page_template` - page template name (`"top-categories"`, `"category"`, `"model"`, `"channel"`, `"top-content"`, `"popular"`, `"new"`, `"long"`, `"search"`, `"models"`, `"content-item"`, `"fake-player"`, `"video-embed"` or custom template name).
+* `page_template` - page template name (`"top-categories"`, `"category"`, `"model"`, `"channel"`, `"top-content"`, `"popular"`, `"new"`, `"long"`, `"search"`, `"models"`, `"content-item"`, `"static-page"`, `"static-pages"`, `"fake-player"`, `"video-embed"` or custom template name).
 * `lang` - holds current page language information as [Language](Types.md#language) type.
 * `ip` holds IP of surfer. Useful only with `{% dynamic %}` tag.
 * `uri` holds current page URI.
@@ -988,6 +1054,11 @@ In some template files there are additional variables available.
 * `content-item.twig`:
   * `content_item` - [requested content item](Types.md#contentitemresult).
   * `related` - array of [ContentResult](Types.md#contentresult) with related content.
+* `static-page.twig`:
+  * `static_page` - [requested static page](Types.md#contentitemresult). Static pages use content type `"static-page"` and may contain `CoverURL`, `Content`, and `Attachments`.
+* `static-pages.twig`:
+  * `static_pages` - [ContentResults](Types.md#contentresults) with static pages.
+  * `total`, `from`, `to`, `page`, `pages` - fields from [ContentResults](Types.md#contentresults) type.
 * `fake-player.twig`:
   * `content_item` - [requested video-link content info](Types.md#contentitemresult).
   * `related` - array of [ContentResult](Types.md#contentresult) with related content.

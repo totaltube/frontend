@@ -31,25 +31,26 @@ const (
 )
 
 type ContentParams struct {
-	Ip                  net.IP
-	Lang                string
-	Page                int64
-	Amount              int64
-	CategoryId          int64
-	CategorySlug        string
-	ChannelId           int64
-	ChannelSlug         string
-	ModelId             int64
-	ModelSlug           string
-	RelatedMessage      string // на основании которого будет выдан related контент ( для модели это title модели )
-	Sort                SortBy
-	Timeframe           string // таймфрейм при сортировке по views
-	Tag                 string
-	DurationGte         int64
-	DurationLt          int64
-	SearchQuery         string
-	IsNatural           bool   // true, если поисковый запрос создан самим пользователем, а не выбран в автокомплите
-	UserAgent           string // UserAgent текущего клиента
+	Ip             net.IP
+	Lang           string
+	Page           int64
+	Amount         int64
+	CategoryId     int64
+	CategorySlug   string
+	ChannelId      int64
+	ChannelSlug    string
+	ModelId        int64
+	ModelSlug      string
+	RelatedMessage string // на основании которого будет выдан related контент ( для модели это title модели )
+	Sort           SortBy
+	Timeframe      string // таймфрейм при сортировке по views
+	Tag            string
+	DurationGte    int64
+	DurationLt     int64
+	SearchQuery    string
+	IsNatural      bool // true, если поисковый запрос создан самим пользователем, а не выбран в автокомплите
+	//UserAgent           string // raw user-agent for callers that still need it
+	IsBot               bool // true, если клиент определён как бот (на основании UserAgent и IP)
 	GroupId             int64
 	AdditionalLanguages []string
 }
@@ -125,8 +126,8 @@ func ContentRaw(siteConfig *types.Config, params ContentParams) (rawResponse jso
 	if params.IsNatural {
 		data.Add("is_natural", strconv.FormatBool(params.IsNatural))
 	}
-	if params.UserAgent != "" {
-		data.Add("user_agent", params.UserAgent)
+	if params.IsBot {
+		data.Add("is_bot", strconv.FormatBool(params.IsBot))
 	}
 	if params.RelatedMessage != "" {
 		data.Add("related_message", params.RelatedMessage)

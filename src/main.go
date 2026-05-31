@@ -58,6 +58,12 @@ func main() {
 		Install()
 	case "backup":
 		Backup()
+	case "translate":
+		internal.InitConfig(CLI.Config)
+		RunTranslateCommand(CLI.Translate.Domains, CLI.Translate.Langs, CLI.Translate.Force)
+	case "cleanup-sites":
+		internal.InitConfig(CLI.Config)
+		RunCleanupSitesCommand(CLI.CleanupSites.Apply)
 	default:
 		fmt.Println("unknown command")
 	}

@@ -10,7 +10,7 @@ import (
 	"sersh.com/totaltube/frontend/types"
 )
 
-func ToJSON(doc interface{}) []byte {
+func ToJSON(doc any) []byte {
 	bt, err := json.Marshal(doc)
 	if err != nil {
 		return []byte{}
@@ -18,7 +18,7 @@ func ToJSON(doc interface{}) []byte {
 	return bt
 }
 
-func DumpJSON(doc interface{}) {
+func DumpJSON(doc any) {
 	bt, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		fmt.Println(err)
@@ -26,28 +26,27 @@ func DumpJSON(doc interface{}) {
 	fmt.Println(string(bt))
 }
 
-func FromJSON(data []byte, dest interface{}) {
+func FromJSON(data []byte, dest any) {
 	_ = json.Unmarshal(data, &dest)
 }
-
 
 func Time8601(t time.Time) string {
 	return t.Format("2006-01-02T15:04:05")
 }
 
-func Duration8601(d interface{}) string {
+func Duration8601(d any) string {
 	var dd time.Duration
 	switch t := d.(type) {
 	case types.ContentDuration:
-		dd = time.Duration(t)*time.Second
+		dd = time.Duration(t) * time.Second
 	case int32:
-		dd = time.Duration(t)*time.Second
+		dd = time.Duration(t) * time.Second
 	case int:
-		dd = time.Duration(t)*time.Second
+		dd = time.Duration(t) * time.Second
 	case int64:
-		dd = time.Duration(t)*time.Second
+		dd = time.Duration(t) * time.Second
 	case float64:
-		dd = time.Duration(t)*time.Second
+		dd = time.Duration(t) * time.Second
 	case time.Duration:
 		dd = t
 	default:

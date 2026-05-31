@@ -136,8 +136,8 @@ func handleRequest(src net.Conn, pid int) {
 	defer dst.Close()
 
 	// Send data from src to dst and dst to src
-	go io.Copy(src, dst)
-	io.Copy(dst, src)
+	go io.Copy(src, dst) //nolint:errcheck
+	io.Copy(dst, src)    //nolint:errcheck
 }
 
 func reload() {
@@ -153,6 +153,9 @@ func reload() {
 	args = append(args, "child")
 	for i := 1; i < len(os.Args); i++ {
 		if os.Args[i] == "start" {
+			continue
+		}
+		if os.Args[i] == "--rebuild-sass" {
 			continue
 		}
 		args = append(args, os.Args[i])
@@ -177,6 +180,23 @@ func reload() {
 		if err != nil {
 			log.Println(err)
 		}
+		// Force-kill old child if it doesn't exit within 30 seconds
+		go func(p *exec.Cmd) {
+			timer := time.NewTimer(30 * time.Second)
+			defer timer.Stop()
+			exited := make(chan struct{})
+			go func() {
+				p.Wait() //nolint:errcheck
+				close(exited)
+			}()
+			select {
+			case <-exited:
+				// exited gracefully, nothing to do
+			case <-timer.C:
+				log.Printf("Old worker PID %d did not exit after 30s, sending SIGKILL\n", p.Process.Pid)
+				_ = p.Process.Signal(syscall.SIGKILL)
+			}
+		}(oldChild)
 	}
 	// waiting until new process will begin listening
 	for {
@@ -205,7 +225,7 @@ func reload() {
 		if err != nil {
 			log.Printf("worker process finished with error: %s\n", err)
 		}
-		log.Println("Old worker process finished")
+		log.Println("Worker process finished")
 	}()
 }
 
@@ -240,18 +260,33 @@ func PidExists(pid int32) (bool, error) {
 func startChild(socket bool) {
 	log.Println("Initializing database...")
 	db.InitDB()
-	log.Println("Initializing languages...")
-	initLanguages()
+
+	// initLanguages and initCountryGroups are independent network calls — run in parallel.
+	log.Println("Initializing languages and country groups...")
+	var initWg sync.WaitGroup
+	initWg.Add(2)
+	go func() {
+		defer initWg.Done()
+		initLanguages()
+	}()
+	go func() {
+		defer initWg.Done()
+		initCountryGroups()
+	}()
+	initWg.Wait()
+
 	log.Println("Initializing pongo templates...")
 	site.InitPongo2()
 	log.Println("Initializing backgrounds...")
 	handlers.InitBackgrounds()
 	log.Println("Initializing minifier...")
 	helpers.InitMinifier()
-	log.Println("Initializing country groups...")
-	initCountryGroups()
-	log.Println("Initializing GeoIP...")
-	geoip.InitGeoIP(internal.Config.Database.Path, internal.Config.General.GeoipUrl)
+
+	// GeoIP loading can block for up to 60s on first run (database download).
+	// Run in background — until loaded, geo lookups gracefully return empty string.
+	log.Println("Initializing GeoIP (background)...")
+	go geoip.InitGeoIP(internal.Config.Database.Path, internal.Config.General.GeoipUrl)
+
 	log.Println("Initializing router...")
 	app := InitRouter()
 	var listener net.Listener
@@ -267,7 +302,9 @@ func startChild(socket bool) {
 	}
 	defer listener.Close()
 	srv := &http.Server{
-		Handler: app,
+		Handler:           app,
+		IdleTimeout:       30 * time.Second,
+		ReadHeaderTimeout: 10 * time.Second,
 	}
 	go func() {
 		log.Printf("Worker with PID %d started. Version: %s\n", os.Getpid(), version)

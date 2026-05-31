@@ -94,7 +94,6 @@ func (c *ChannelResult) SelectedThumb(thumbFormatName ...string) int {
 	return *c.selectedThumb
 }
 
-
 func (c ChannelResult) HasCustomField(name string) bool {
 	if c.CustomData == nil {
 		return false
@@ -103,7 +102,7 @@ func (c ChannelResult) HasCustomField(name string) bool {
 	return ok
 }
 
-func (c ChannelResult) CustomField(name string) interface{} {
+func (c ChannelResult) CustomField(name string) any {
 	if c.CustomData == nil {
 		return nil
 	}
@@ -123,7 +122,7 @@ func (c ChannelResult) HasCustomTranslation(key string) bool {
 
 func (c ChannelResult) CustomTranslation(key string) (translation string) {
 	if c.CustomTranslations != nil {
-		translation, _ = c.CustomTranslations[key]
+		translation = c.CustomTranslations[key]
 	}
 	if translation == "" && c.CustomData != nil {
 		// if we don't have translation for current language, maybe we will find original text in CustomData

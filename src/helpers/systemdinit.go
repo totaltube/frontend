@@ -34,6 +34,6 @@ WantedBy=multi-user.target
 	if err != nil {
 		return err
 	}
-	err = t.Execute(w, map[string]interface{}{"path": path, "configPath": configPath})
+	err = t.Execute(w, map[string]any{"path": path, "configPath": configPath})
 	return err
 }

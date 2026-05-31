@@ -22,7 +22,7 @@ type MaxmindGeoIP2 struct {
 	sync.Mutex
 	reader    *geoip2.Reader
 	reloading bool
-	lastTried     time.Time
+	lastTried time.Time
 }
 
 var geoIP MaxmindGeoIP2
@@ -34,8 +34,7 @@ func loadGeoDB(Path string, geoUrl string) {
 		}
 	}()
 	var g = &geoIP
-	var dbPath string
-	dbPath = filepath.Join(Path, "country.mmdb")
+	dbPath := filepath.Join(Path, "country.mmdb")
 	stat, err := os.Stat(dbPath)
 	reload := false
 	if err != nil || stat.ModTime().Unix() < time.Now().Add(-24*time.Hour).Unix() {
@@ -188,7 +187,7 @@ func loadGeoDB(Path string, geoUrl string) {
 				return
 			}
 			_, _ = out.Seek(0, io.SeekStart)
-			_, err = io.Copy(realOut, out)
+			io.Copy(realOut, out) //nolint:errcheck
 			out.Close()
 			realOut.Close()
 			_ = os.Remove(dbPath + ".tmp")
@@ -209,9 +208,10 @@ func loadGeoDB(Path string, geoUrl string) {
 }
 
 func InitGeoIP(Path string, geoUrl string) {
+	// Load in background so startup is not blocked by network.
 	loadGeoDB(Path, geoUrl)
 	go func() {
-		for range time.Tick(time.Hour+time.Duration(rand.Intn(1800))*time.Second) {
+		for range time.Tick(time.Hour + time.Duration(rand.Intn(1800))*time.Second) {
 			loadGeoDB(Path, geoUrl)
 		}
 	}()
@@ -220,8 +220,7 @@ func InitGeoIP(Path string, geoUrl string) {
 func (g *MaxmindGeoIP2) Country(ip net.IP) (string, error) {
 	g.Lock()
 	defer g.Unlock()
-	var reader *geoip2.Reader
-	reader = g.reader
+	reader := g.reader
 	if reader == nil {
 		return "", errors.New("maxmind not initialized")
 	}

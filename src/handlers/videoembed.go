@@ -95,9 +95,10 @@ var VideoEmbed = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				return ctx, err
 			}
 			if results.Type != "video" && results.Type != "video-hotlink" {
-				log.Println("wrong type of video on embed page - ", results.Type)
+				log.Printf("wrong type of video on embed page - %s, hostname: %s, site: %s", results.Type, hostName, config.Hostname)
 				return ctx, errors.New("content item not found")
 			}
+
 			ctx["content_item"] = results
 			ctx["related"] = results.Related
 			// let's add first category name to params

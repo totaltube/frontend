@@ -24,45 +24,45 @@ func (node *tagSitemapAlternatesNode) Execute(ctx *pongo2.ExecutionContext, writ
 	}
 
 	// content_item required in sitemap-video template
-	contentItem, ok := context.Public["content_item"].(*types.ContentResult)
-	if !ok || contentItem == nil {
+	var contentItem *types.ContentResult
+	if c, ok := context.Public["content_item"].(*types.ContentResult); ok {
+		contentItem = c
+	} else if c, ok := context.Public["content_item"].(types.ContentResult); ok {
+		contentItem = &c
+	}
+	if contentItem == nil {
 		// Nothing to render if no content
 		return nil
 	}
 
 	// Build default language link (self + x-default)
-	defaultLang := config.General.DefaultLanguage
-	defaultHost := hostName
-	if d, ok := config.LanguageDomains[defaultLang]; ok && d != "" {
-		defaultHost = d
+	// We use configured default domain or config.Hostname for x-default (the redirecting root)
+	defaultHost := config.Hostname
+	if target, ok := internal.GetDefaultLanguageDomainTarget(config); ok {
+		defaultHost = target.Host
 	}
-	defaultHref := GetLink(
+
+	xDefaultHref := GetLink(
 		"content_item",
 		config,
 		defaultHost,
-		defaultLang,
+		config.General.DefaultLanguage,
 		false,
 		"slug", contentItem.Slug,
 		"id", contentItem.Id,
 		"categories", contentItem.Categories,
 		"full_url", true,
 	)
-	if defaultHref != "" {
-		if _, err := fmt.Fprintf(writer, `<xhtml:link rel="alternate" hreflang="%s" href="%s"/></xhtml:link>`, defaultLang, defaultHref); err != nil {
-			return &pongo2.Error{Sender: "tag:sitemap_alternates", OrigError: err}
-		}
-		if _, err := fmt.Fprintf(writer, `<xhtml:link rel="alternate" hreflang="x-default" href="%s"/></xhtml:link>`, defaultHref); err != nil {
+	if xDefaultHref != "" {
+		if _, err := fmt.Fprintf(writer, "\n\t<xhtml:link rel=\"alternate\" hreflang=\"x-default\" href=\"%s\" />", xDefaultHref); err != nil {
 			return &pongo2.Error{Sender: "tag:sitemap_alternates", OrigError: err}
 		}
 	}
 
-	// Render alternates for other languages available in sitemap
+	// Render alternates for ALL languages available in sitemap
 	for _, lang := range internal.GetLanguagesAvailableInSitemap(config) {
-		if lang.Id == defaultLang {
-			continue
-		}
 		// Prefer language-specific domain if configured
-		langHost := hostName
+		langHost := defaultHost // base for alternate falls back to default host (or main hostname) if dedicated not found
 		isDedicated := false
 		if d, ok := config.LanguageDomains[lang.Id]; ok && d != "" {
 			if target, ok := internal.ParseLanguageDomainTarget(d); ok {
@@ -80,7 +80,7 @@ func (node *tagSitemapAlternatesNode) Execute(ctx *pongo2.ExecutionContext, writ
 			}
 		}
 
-		args := []interface{}{
+		args := []any{
 			"slug", contentItem.Slug,
 			"id", contentItem.Id,
 			"categories", contentItem.Categories,
@@ -94,13 +94,13 @@ func (node *tagSitemapAlternatesNode) Execute(ctx *pongo2.ExecutionContext, writ
 			config,
 			langHost,
 			lang.Id,
-			true,
+			false,
 			args...,
 		)
 		if href == "" {
 			continue
 		}
-		if _, err := fmt.Fprintf(writer, `<xhtml:link rel="alternate" hreflang="%s" href="%s"/></xhtml:link>`, lang.Id, href); err != nil {
+		if _, err := fmt.Fprintf(writer, "\n\t<xhtml:link rel=\"alternate\" hreflang=\"%s\" href=\"%s\" />", lang.Id, href); err != nil {
 			return &pongo2.Error{Sender: "tag:sitemap_alternates", OrigError: err}
 		}
 	}

@@ -12,12 +12,13 @@ import (
 	"github.com/samber/lo"
 
 	"sersh.com/totaltube/frontend/helpers"
+	"sersh.com/totaltube/frontend/internal"
 	"sersh.com/totaltube/frontend/types"
 )
 
 type linkParam struct {
 	Type  string
-	Value interface{}
+	Value any
 }
 
 func fastRemove[T any](s []T, i int) []T {
@@ -25,7 +26,7 @@ func fastRemove[T any](s []T, i int) []T {
 	return s[:len(s)-1]
 }
 
-func GetLink(route string, config *types.Config, host string, langId string, changeLangLink bool, args ...interface{}) (link string) {
+func GetLink(route string, config *types.Config, host string, langId string, changeLangLink bool, args ...any) (link string) {
 	var params = make([]linkParam, 0, len(args)/2)
 	curType := ""
 	for _, p := range args {
@@ -52,6 +53,13 @@ func GetLink(route string, config *types.Config, host string, langId string, cha
 			params = fastRemove(params, index)
 		} else {
 			break
+		}
+	}
+	if !isDedicated {
+		if d, ok := config.LanguageDomains[langId]; ok && d != "" {
+			if target, ok := internal.ParseLanguageDomainTarget(d); ok && target.IsDedicated {
+				isDedicated = true
+			}
 		}
 	}
 	langTemplate := config.Routes.LanguageTemplate
@@ -98,6 +106,7 @@ func GetLink(route string, config *types.Config, host string, langId string, cha
 			link = config.Routes.ModelsPagination
 		}
 	case "out":
+
 		link = config.Routes.Out
 		multiLanguage = false
 	case "rating":
@@ -275,6 +284,22 @@ func GetLink(route string, config *types.Config, host string, langId string, cha
 			category = categories[0].Slug
 		}
 		link = strings.ReplaceAll(link, "{category}", category)
+	case "static_page", "static-page":
+		link = config.Routes.StaticPage
+		if slugParam, index, ok := lo.FindIndexOf(params, func(p linkParam) bool { return p.Type == "slug" }); ok {
+			link = strings.ReplaceAll(link, "{slug}", fmt.Sprintf("%v", slugParam.Value))
+			params = fastRemove(params, index)
+		}
+		if idParam, index, ok := lo.FindIndexOf(params, func(p linkParam) bool { return p.Type == "id" }); ok {
+			numericId, _ := strconv.ParseInt(fmt.Sprintf("%v", idParam.Value), 10, 64)
+			if numericId > 0 && config.Routes.IdXorKey > 0 {
+				numericId = numericId ^ config.Routes.IdXorKey
+			}
+			link = strings.ReplaceAll(link, "{id}", fmt.Sprintf("%d", numericId))
+			params = fastRemove(params, index)
+		}
+	case "static_pages", "static-pages":
+		link = config.Routes.StaticPages
 	default:
 		route = strings.TrimPrefix(strings.TrimPrefix(route, "custom."), "custom/")
 		if r, ok := config.Routes.Custom[route]; ok {

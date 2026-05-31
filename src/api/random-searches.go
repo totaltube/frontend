@@ -4,8 +4,9 @@ import (
 	"encoding/json"
 	"log"
 	"net/url"
-	"sersh.com/totaltube/frontend/types"
 	"strconv"
+
+	"sersh.com/totaltube/frontend/types"
 )
 
 func RandomSearches(siteConfig *types.Config, lang string, amount int64, minSearches int64) (results []types.TopSearch, response json.RawMessage, err error) {

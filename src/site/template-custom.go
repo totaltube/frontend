@@ -11,12 +11,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/samber/lo"
+	"github.com/dop251/goja"
 	"sersh.com/totaltube/frontend/geoip"
 	"sersh.com/totaltube/frontend/internal"
 	"sersh.com/totaltube/frontend/types"
 
-	"github.com/dop251/goja"
 	"github.com/flosch/pongo2/v6"
 	"github.com/pkg/errors"
 
@@ -27,6 +26,22 @@ import (
 type redirectRet struct {
 	url  string
 	code int
+}
+
+type proxyRet struct {
+	url          string
+	extraHeaders http.Header
+}
+
+func doProxy(url string, extraHeaders ...string) (r proxyRet) {
+	r.url = url
+	if len(extraHeaders) >= 2 {
+		r.extraHeaders = make(http.Header)
+		for i := 0; i+1 < len(extraHeaders); i += 2 {
+			r.extraHeaders.Set(extraHeaders[i], extraHeaders[i+1])
+		}
+	}
+	return
 }
 
 type customSendRet struct {
@@ -46,7 +61,8 @@ func doRedirect(url string, code ...int) (r redirectRet) {
 
 type ErrSendResponse struct {
 	Redirect string
-	JSON     interface{}
+	ProxyURL string
+	JSON     any
 	Text     string
 	Code     int
 	Data     []byte
@@ -66,56 +82,24 @@ func ParseCustomTemplate(name, path string, config *types.Config,
 		return
 	}
 
-	vm := gojaVmPool.Get().(*goja.Runtime)
-	defer func() {
-		_ = vm.Set("config", goja.Undefined())
-		_ = vm.Set("fetch", goja.Undefined())
-		_ = vm.Set("nocache", goja.Undefined())
-		_ = vm.Set("redirect", goja.Undefined())
-		for k := range customContext {
-			if !lo.Contains([]string{"cache", "URL", "faker"}, k) {
-				_ = vm.Set(k, goja.Undefined())
-			}
-		}
-		gojaVmPool.Put(vm)
-	}()
-	_ = vm.Set("config", config)
-	_ = vm.Set("fetch", helpers.SiteFetch(config))
-	if err = vm.Set("nocache", nocache); err != nil {
-		log.Println(err)
-		return
-	}
-	_ = vm.Set("redirect", doRedirect)
-	for k, v := range customContext {
-		_ = vm.Set(k, v)
-	}
-	var program *goja.Program
-	program, err = getJsProgram(name+":cacheKey", string(source)+" cacheKey()")
-	if err != nil {
-		log.Println(err)
-		return
-	}
 	var v goja.Value
-	v, err = vm.RunProgram(program)
+	v, err = runJsWithContext(map[string]any(customContext), config, nocache, true,
+		name+":cacheKey", string(source)+" cacheKey()", name+":cacheKey")
 	if err != nil {
 		log.Println(err)
 		return
 	}
 	hostName := customContext["host"].(string)
 	cacheKey := "custom:" + hostName + ":" + name + ":" + v.String()
-	program, err = getJsProgram(name+":cacheTtl", string(source)+" cacheTtl()")
-	if err != nil {
-		log.Println(err)
-		return
-	}
-	v, err = vm.RunProgram(program)
+	v, err = runJsWithContext(map[string]any(customContext), config, nocache, true,
+		name+":cacheTtl", string(source)+" cacheTtl()", name+":cacheTtl")
 	if err != nil {
 		log.Println(err)
 		return
 	}
 	cacheTtl := time.Duration(v.ToInteger()) * time.Second
 	var addDynamicFunctions = func(ctx pongo2.Context) {
-		ctx["set_cookie"] = func(name string, value interface{}, expire interface{}) {
+		ctx["set_cookie"] = func(name string, value any, expire any) {
 			var expires = time.Now().Add(time.Minute * 60)
 			if e, ok := expire.(time.Time); ok {
 				expires = e
@@ -230,105 +214,39 @@ func ParseCustomTemplate(name, path string, config *types.Config,
 				c["_headers"] = h
 			}
 		}
-		matches, _ := filepath.Glob(filepath.Join(path, "extensions/function-*.js"))
-		for _, m := range matches {
-			baseName := filepath.Base(m)
-			funcName := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(baseName, "function-"), ".js"))
-			if funcName == "" {
-				continue
-			}
-			var source = getJsSource(m)
-			if len(source) == 0 {
-				continue
-			}
-			c[funcName] = func(args ...interface{}) interface{} {
-				//helpers.KeyMutex.Lock(baseName)
-				//defer helpers.KeyMutex.Unlock(baseName)
-				//GojaVMMutex.Lock(baseName)
-				//defer GojaVMMutex.Unlock(baseName)
-				vm := gojaVmPool.Get().(*goja.Runtime)
-				defer func() {
-					_ = vm.Set("config", goja.Undefined())
-					_ = vm.Set("fetch", goja.Undefined())
-					_ = vm.Set("nocache", goja.Undefined())
-					_ = vm.Set("redirect", goja.Undefined())
-					for k := range c {
-						if !lo.Contains([]string{"cache", "URL", "faker"}, k) {
-							_ = vm.Set(k, goja.Undefined())
-						}
-					}
-					for argIndex := range args {
-						var argName = fmt.Sprintf("arg%d", argIndex)
-						_ = vm.Set(argName, goja.Undefined())
-					}
-					gojaVmPool.Put(vm)
-				}()
-				_ = vm.Set("config", config)
-				_ = vm.Set("fetch", helpers.SiteFetch(config))
-				_ = vm.Set("nocache", nocache)
-				for k, v := range c {
-					_ = vm.Set(k, v)
+		funcs := siteTemplates.getCustomFunctions(path)
+		for funcName, funcSource := range funcs {
+			fName := funcName
+			fSource := funcSource
+			c[fName] = func(args ...any) any {
+				argsNames := make([]string, len(args))
+				for i := range args {
+					argsNames[i] = fmt.Sprintf("arg%d", i)
 				}
-				var argsString string
-				var argsNameArray = make([]string, 0, len(args))
-				for argIndex, arg := range args {
-					var argName = fmt.Sprintf("arg%d", argIndex)
-					_ = vm.Set(argName, arg)
-					argsNameArray = append(argsNameArray, argName)
-				}
-				argsString = strings.Join(argsNameArray, ",")
-				program, err := getJsProgram("function:"+funcName, string(source)+" "+funcName+"("+argsString+")")
+				code := fSource + " " + fName + "(" + strings.Join(argsNames, ",") + ")"
+				val, err := runJsWithContextArgs(map[string]any(c), config, nocache, false,
+					"function:"+fName, code, "custom function "+fName+" for "+name+" "+path, args)
 				if err != nil {
 					log.Println(err)
 					return nil
 				}
-				v, err := vm.RunProgram(program)
-				if err != nil {
-					log.Println(err)
-					return nil
-				}
-				return v.Export()
+				return val.Export()
 			}
 		}
 	}
 
 	var ctx pongo2.Context
 	recreate := func() (parsed []byte, err error) {
-		var prepareCtx map[string]interface{}
-		prepareCtx, err = func() (prepareCtx map[string]interface{}, err error) {
-			// first - run prepare() function
-			vm := gojaVmPool.Get().(*goja.Runtime)
-			defer func() {
-				_ = vm.Set("config", goja.Undefined())
-				_ = vm.Set("fetch", goja.Undefined())
-				_ = vm.Set("nocache", goja.Undefined())
-				_ = vm.Set("redirect", goja.Undefined())
-				for k := range customContext {
-					if !lo.Contains([]string{"cache", "URL", "faker"}, k) {
-						_ = vm.Set(k, goja.Undefined())
-					}
-				}
-				gojaVmPool.Put(vm)
-			}()
-			_ = vm.Set("config", config)
-			_ = vm.Set("fetch", helpers.SiteFetch(config))
-			_ = vm.Set("nocache", nocache)
-			_ = vm.Set("redirect", doRedirect)
-			for k, v := range customContext {
-				_ = vm.Set(k, v)
-			}
-			program, err = getJsProgram(name+":prepare", string(source)+" prepare()")
+		var prepareCtx map[string]any
+		prepareCtx, err = func() (prepareCtx map[string]any, err error) {
+			pv, err := runJsWithContext(map[string]any(customContext), config, nocache, true,
+				name+":prepare", string(source)+" prepare()", name+":prepare")
 			if err != nil {
 				log.Println(err)
 				return
 			}
-			v, err = vm.RunProgram(program)
-			if err != nil {
-				log.Println(err)
-				return
-			}
-			if ctx, ok := v.Export().(map[string]any); ok {
-				prepareCtx = ctx
+			if m, ok := pv.Export().(map[string]any); ok {
+				prepareCtx = m
 			}
 			return
 		}()
@@ -341,32 +259,8 @@ func ParseCustomTemplate(name, path string, config *types.Config,
 		ctx = generateContext(name, path, customContext)
 		addCustomFunctions(ctx)
 		//addDynamicFunctions(ctx)
-		vm := gojaVmPool.Get().(*goja.Runtime)
-		defer func() {
-			_ = vm.Set("config", goja.Undefined())
-			_ = vm.Set("fetch", goja.Undefined())
-			_ = vm.Set("nocache", goja.Undefined())
-			_ = vm.Set("redirect", goja.Undefined())
-			for k := range ctx {
-				if !lo.Contains([]string{"cache", "URL", "faker"}, k) {
-					_ = vm.Set(k, goja.Undefined())
-				}
-			}
-			gojaVmPool.Put(vm)
-		}()
-		_ = vm.Set("config", config)
-		_ = vm.Set("fetch", helpers.SiteFetch(config))
-		_ = vm.Set("nocache", nocache)
-		_ = vm.Set("redirect", doRedirect)
-		for k, val := range ctx {
-			_ = vm.Set(k, val)
-		}
-		program, err = getJsProgram(name+":render", string(source)+" render()")
-		if err != nil {
-			log.Println(err)
-			return
-		}
-		v, err = vm.RunProgram(program)
+		v, err = runJsWithContext(map[string]any(ctx), config, nocache, true,
+			name+":render", string(source)+" render()", name+":render")
 		if err != nil {
 			// Перехватываем Goja-исключение, если оно является ErrSendResponse
 			if gojaErr, ok := err.(*goja.Exception); ok {
@@ -424,6 +318,11 @@ func ParseCustomTemplate(name, path string, config *types.Config,
 			if h, ok := ctx["_headers"].(http.Header); ok {
 				e.Headers = h
 			}
+			err = e
+			return
+		}
+		if ret, ok := v.Export().(proxyRet); ok {
+			e := ErrSendResponse{ProxyURL: ret.url, Headers: ret.extraHeaders}
 			err = e
 			return
 		}

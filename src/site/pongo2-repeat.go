@@ -8,9 +8,9 @@ import (
 // repeat tag repeats any value in array given amount of times and saves it in given variable name.
 
 type tagRepeatNode struct {
-	what pongo2.IEvaluator
+	what   pongo2.IEvaluator
 	amount pongo2.IEvaluator
-	as string
+	as     string
 }
 
 func (node *tagRepeatNode) Execute(ctx *pongo2.ExecutionContext, _ pongo2.TemplateWriter) *pongo2.Error {
@@ -31,8 +31,8 @@ func (node *tagRepeatNode) Execute(ctx *pongo2.ExecutionContext, _ pongo2.Templa
 		return err
 	}
 	amount = a.Integer()
-	var result = make([]interface{}, 0, amount)
-	for i := 0; i< amount; i ++ {
+	var result = make([]any, 0, amount)
+	for i := 0; i < amount; i++ {
 		result = append(result, what.Interface())
 	}
 	ctx.Public[node.as] = pongo2.AsValue(result)

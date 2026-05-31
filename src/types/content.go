@@ -20,6 +20,7 @@ const (
 	ContentTypeVideo        = "video"
 	ContentTypeGallery      = "gallery"
 	ContentTypeLink         = "link"
+	ContentTypeStaticPage   = "static-page"
 	ContentTypeContent      = "content" // All types of content, not taxonomies
 	ContentTypeCategory     = "category"
 	ContentTypeChannel      = "channel"
@@ -41,23 +42,17 @@ func (s *Size) UnmarshalJSON(b []byte) error {
 	if err != nil {
 		return err
 	}
+	*s = Size{}
 	sizes := strings.Split(ss, "x")
 	if len(sizes) != 2 {
-		return errors.New("wrong size")
+		return nil
 	}
-	*s = Size{}
-	s.Width, err = strconv.ParseInt(sizes[0], 10, 16)
-	if err != nil {
-		return err
-	}
-	s.Height, err = strconv.ParseInt(sizes[1], 10, 16)
-	if err != nil {
-		return err
-	}
+	s.Width, _ = strconv.ParseInt(sizes[0], 10, 16)
+	s.Height, _ = strconv.ParseInt(sizes[1], 10, 16)
 	return nil
 }
 
-type CustomData map[string]interface{}
+type CustomData map[string]any
 type CustomTranslations map[string]string
 
 type ThumbFormat struct {
@@ -70,6 +65,68 @@ type ThumbFormat struct {
 	VideoPreviewFormats []string `json:"video_preview_formats"`
 	VideoPreviewSize    Size     `json:"video_preview_size"`
 }
+
+type AttachmentThumbInfo struct {
+	Path   string `json:"path,omitempty"`
+	Width  int64  `json:"width,omitempty"`
+	Height int64  `json:"height,omitempty"`
+	Amount int64  `json:"amount,omitempty"`
+	Type   string `json:"type,omitempty"`
+	Retina bool   `json:"retina,omitempty"`
+}
+
+type AttachmentVideoInfo struct {
+	Path           string  `json:"path,omitempty"`
+	Type           string  `json:"type,omitempty"`
+	Size           Size    `json:"size,omitempty"`
+	VideoBitrate   int32   `json:"video_bitrate,omitempty"`
+	AudioBitrate   int32   `json:"audio_bitrate,omitempty"`
+	PosterServer   string  `json:"poster_server,omitempty"`
+	PosterPath     string  `json:"poster_path,omitempty"`
+	PosterType     string  `json:"poster_type,omitempty"`
+	TimelineServer string  `json:"timeline_server,omitempty"`
+	TimelinePath   string  `json:"timeline_path,omitempty"`
+	TimelineType   string  `json:"timeline_type,omitempty"`
+	TimelineSize   Size    `json:"timeline_size,omitempty"`
+	TimelineFrames int32   `json:"timeline_frames,omitempty"`
+	Duration       float64 `json:"duration,omitempty"`
+}
+
+type AttachmentThumbFormats map[string]AttachmentThumbInfo
+type AttachmentVideoFormats map[string]AttachmentVideoInfo
+
+type ContentAttachment struct {
+	ID           int64                  `json:"id"`
+	ContentID    int64                  `json:"content_id,omitempty"`
+	Key          string                 `json:"key"`
+	Kind         string                 `json:"kind"`
+	FileName     string                 `json:"file_name"`
+	MimeType     string                 `json:"mime_type"`
+	SizeBytes    int64                  `json:"size_bytes"`
+	SourceServer string                 `json:"source_server"`
+	SourcePath   string                 `json:"source_path"`
+	SourceURL    string                 `json:"source_url,omitempty"`
+	ThumbServer  string                 `json:"thumb_server,omitempty"`
+	ThumbFormats AttachmentThumbFormats `json:"thumb_formats,omitempty"`
+	VideoServer  string                 `json:"video_server,omitempty"`
+	VideoFormats AttachmentVideoFormats `json:"video_formats,omitempty"`
+	PosterServer string                 `json:"poster_server,omitempty"`
+	PosterPath   string                 `json:"poster_path,omitempty"`
+	PosterURL    string                 `json:"poster_url,omitempty"`
+	Width        int32                  `json:"width,omitempty"`
+	Height       int32                  `json:"height,omitempty"`
+	Duration     int32                  `json:"duration,omitempty"`
+	AltText      string                 `json:"alt_text,omitempty"`
+	Caption      string                 `json:"caption,omitempty"`
+	SortOrder    int32                  `json:"sort_order"`
+	IsCover      bool                   `json:"is_cover"`
+	Status       string                 `json:"status"`
+	ErrorMessage string                 `json:"error_message,omitempty"`
+	CreatedAt    time.Time              `json:"created_at,omitempty"`
+	UpdatedAt    time.Time              `json:"updated_at,omitempty"`
+}
+
+type ContentAttachments []ContentAttachment
 
 type ContentGalleryInfo struct {
 	Items        []Size `json:"items"`
@@ -131,6 +188,8 @@ type ContentItemResult struct {
 	Channel                 *ChannelShortResult            `json:"channel,omitempty"`
 	Content                 *string                        `json:"content,omitempty"`
 	Link                    *string                        `json:"link,omitempty"`
+	Attachments             ContentAttachments             `json:"attachments,omitempty"`
+	CoverURL                string                         `json:"cover_url,omitempty"`
 	CreatedAt               time.Time                      `json:"created_at"`
 	Dated                   time.Time                      `json:"dated"`
 	Duration                ContentDuration                `json:"duration"`
@@ -171,6 +230,7 @@ type ContentItemResult struct {
 	CustomTranslations      CustomTranslations             `json:"custom_translations"`
 	Ratings                 RatingsResults                 `json:"ratings"`
 	selectedThumb           *int
+	videoHotlinkInfo        *VideoHotlinkInfo
 }
 
 type ContentResult struct {
@@ -185,6 +245,8 @@ type ContentResult struct {
 	Channel                 *ChannelShortResult            `json:"channel,omitempty"`
 	Content                 *string                        `json:"content,omitempty"`
 	Link                    *string                        `json:"link,omitempty"`
+	Attachments             ContentAttachments             `json:"attachments,omitempty"`
+	CoverURL                string                         `json:"cover_url,omitempty"`
 	CreatedAt               time.Time                      `json:"created_at"`
 	Dated                   time.Time                      `json:"dated"`
 	Duration                ContentDuration                `json:"duration"`
@@ -226,6 +288,7 @@ type ContentResult struct {
 	CustomTranslations      CustomTranslations             `json:"custom_translations"`
 	Ratings                 RatingsResults                 `json:"ratings"`
 	selectedThumb           *int
+	videoHotlinkInfo        *VideoHotlinkInfo
 }
 
 type ContentResults struct {
@@ -256,7 +319,7 @@ func (cd ContentDuration) Format() string {
 	return fmt.Sprintf("%02d:%02d:%02d", h, m, s)
 }
 
-func (tr *TaxonomyResults) Scan(src interface{}) error {
+func (tr *TaxonomyResults) Scan(src any) error {
 	b, ok := src.([]byte)
 	if !ok {
 		t := make(TaxonomyResults, 0)
@@ -270,7 +333,7 @@ func (tr TaxonomyResults) Value() (driver.Value, error) {
 	return json.Marshal(tr)
 }
 
-func (c *ContentResultUser) Scan(src interface{}) error {
+func (c *ContentResultUser) Scan(src any) error {
 	b, ok := src.([]byte)
 	if !ok {
 		return errors.New("type assertion to []byte failed")
@@ -297,17 +360,22 @@ type VideoHotlinkInfo struct {
 }
 
 func (c ContentItemResult) GetVideoHotlinkInfo() *VideoHotlinkInfo {
+	if c.videoHotlinkInfo != nil {
+		return c.videoHotlinkInfo
+	}
 	if c.Type != ContentTypeVideoHotlink || c.Content == nil {
 		return nil
 	}
 	var videoHotlinkInfo VideoHotlinkInfo
-	err := json.Unmarshal([]byte(*c.Content), &videoHotlinkInfo)
-	if err != nil {
+	_ = json.Unmarshal([]byte(*c.Content), &videoHotlinkInfo)
+	if videoHotlinkInfo.Link == "" {
 		videoHotlinkInfo.Link = *c.Content
-		videoHotlinkInfo.Size = Size{Width: 1920, Height: 1080}
-		videoHotlinkInfo.Poster = ""
 	}
-	return &videoHotlinkInfo
+	if videoHotlinkInfo.Size.Width == 0 || videoHotlinkInfo.Size.Height == 0 {
+		videoHotlinkInfo.Size = Size{Width: 1920, Height: 1080}
+	}
+	c.videoHotlinkInfo = &videoHotlinkInfo
+	return c.videoHotlinkInfo
 }
 func (c ContentItemResult) GetVideoWidth() int {
 	videoHotlinkInfo := c.GetVideoHotlinkInfo()
@@ -323,13 +391,7 @@ func (c ContentItemResult) GetVideoHeight() int {
 	}
 	return int(videoHotlinkInfo.Size.Height)
 }
-func (c ContentItemResult) GetVideoPoster() string {
-	videoHotlinkInfo := c.GetVideoHotlinkInfo()
-	if videoHotlinkInfo == nil {
-		return ""
-	}
-	return videoHotlinkInfo.Poster
-}
+
 func (c ContentItemResult) GetVideoLink() string {
 	videoHotlinkInfo := c.GetVideoHotlinkInfo()
 	if videoHotlinkInfo == nil {
@@ -338,7 +400,7 @@ func (c ContentItemResult) GetVideoLink() string {
 	return videoHotlinkInfo.Link
 }
 
-func (c ContentItemResult) CustomField(name string) interface{} {
+func (c ContentItemResult) CustomField(name string) any {
 	if c.CustomData == nil {
 		return nil
 	}
@@ -358,7 +420,7 @@ func (c ContentItemResult) HasCustomTranslation(key string) bool {
 
 func (c ContentItemResult) CustomTranslation(key string) (translation string) {
 	if c.CustomTranslations != nil {
-		translation, _ = c.CustomTranslations[key]
+		translation = c.CustomTranslations[key]
 	}
 	if translation == "" && c.CustomData != nil {
 		// if we don't have translation for current language, maybe we will find original text in CustomData
@@ -555,6 +617,13 @@ func (c ContentItemResult) HlsMasterUrl() string {
 }
 
 func (c ContentItemResult) VideoPoster(formats ...string) string {
+	if c.Type == ContentTypeVideoHotlink {
+		poster := c.GetVideoHotlinkInfo().Poster
+		if poster == "" {
+			poster = c.Thumb()
+		}
+		return poster
+	}
 	var info ContentVideoInfo
 	if c.VideoSizes != nil {
 		var lastSize int64
@@ -602,6 +671,9 @@ func (c ContentItemResult) VideoTimeline(formats ...string) string {
 }
 
 func (c ContentItemResult) MaxVideoSize() Size {
+	if c.Type == ContentTypeVideoHotlink {
+		return c.GetVideoHotlinkInfo().Size
+	}
 	var info ContentVideoInfo
 	var lastSize int64
 	if c.VideoSizes != nil {
@@ -655,15 +727,22 @@ func (c ContentItemResult) MainCategorySlug(defaultName ...string) string {
 }
 
 func (c ContentResult) GetVideoHotlinkInfo() *VideoHotlinkInfo {
+	if c.videoHotlinkInfo != nil {
+		return c.videoHotlinkInfo
+	}
 	if c.Type != ContentTypeVideoHotlink || c.Content == nil {
 		return nil
 	}
 	var videoHotlinkInfo VideoHotlinkInfo
-	err := json.Unmarshal([]byte(*c.Content), &videoHotlinkInfo)
-	if err != nil {
-		return nil
+	_ = json.Unmarshal([]byte(*c.Content), &videoHotlinkInfo)
+	if videoHotlinkInfo.Link == "" {
+		videoHotlinkInfo.Link = *c.Content
 	}
-	return &videoHotlinkInfo
+	if videoHotlinkInfo.Size.Width == 0 || videoHotlinkInfo.Size.Height == 0 {
+		videoHotlinkInfo.Size = Size{Width: 1920, Height: 1080}
+	}
+	c.videoHotlinkInfo = &videoHotlinkInfo
+	return c.videoHotlinkInfo
 }
 func (c ContentResult) GetVideoWidth() int {
 	videoHotlinkInfo := c.GetVideoHotlinkInfo()
@@ -678,13 +757,6 @@ func (c ContentResult) GetVideoHeight() int {
 		return 1080
 	}
 	return int(videoHotlinkInfo.Size.Height)
-}
-func (c ContentResult) GetVideoPoster() string {
-	videoHotlinkInfo := c.GetVideoHotlinkInfo()
-	if videoHotlinkInfo == nil {
-		return ""
-	}
-	return videoHotlinkInfo.Poster
 }
 
 func (c ContentResult) GetVideoLink() string {
@@ -703,7 +775,7 @@ func (c ContentResult) HasCustomField(name string) bool {
 	return ok
 }
 
-func (c ContentResult) CustomField(name string) interface{} {
+func (c ContentResult) CustomField(name string) any {
 	if c.CustomData == nil {
 		return nil
 	}
@@ -723,7 +795,7 @@ func (c ContentResult) HasCustomTranslation(key string) bool {
 
 func (c ContentResult) CustomTranslation(key string) (translation string) {
 	if c.CustomTranslations != nil {
-		translation, _ = c.CustomTranslations[key]
+		translation = c.CustomTranslations[key]
 	}
 	if translation == "" && c.CustomData != nil {
 		// if we don't have translation for current language, maybe we will find original text in CustomData
