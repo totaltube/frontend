@@ -7,6 +7,7 @@ import (
 	"math/rand"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -65,6 +66,28 @@ var Channel = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 	}
 	if channelId > 0 && config.Routes.IdXorKey > 0 {
 		channelId = channelId ^ config.Routes.IdXorKey
+	}
+	// Редирект на канонический URL, если миньон разрезолвил алиас в canonical slug через old_slugs
+	if channelSlug != "" {
+		chResult, _, chErr := api.ChannelInfo(config, langId, channelId, channelSlug)
+		if chErr == nil && chResult != nil && chResult.Slug != "" && chResult.Slug != channelSlug {
+			link := site.GetLink("channel", config, hostName, langId, false, "slug", chResult.Slug, "id", chResult.Id, "page", page)
+			parsedLink, parseErr := url.Parse(link)
+			if parseErr == nil {
+				q := parsedLink.Query()
+				for key, vals := range r.URL.Query() {
+					switch key {
+					case config.Params.Page, config.Params.ChannelSlug, config.Params.ChannelId:
+						continue
+					}
+					q.Set(key, vals[0])
+				}
+				parsedLink.RawQuery = q.Encode()
+				link = parsedLink.String()
+			}
+			http.Redirect(w, r, link, http.StatusMovedPermanently)
+			return
+		}
 	}
 	durationGte, _ := strconv.ParseInt(r.URL.Query().Get(config.Params.DurationGte), 10, 64)
 	durationLt, _ := strconv.ParseInt(r.URL.Query().Get(config.Params.DurationLt), 10, 64)

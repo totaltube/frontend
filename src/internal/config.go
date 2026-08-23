@@ -1,10 +1,15 @@
 package internal
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"log"
+	"net/netip"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/BurntSushi/toml"
@@ -44,32 +49,68 @@ type (
 	General struct {
 		Nginx                              bool `toml:"nginx"`
 		Port                               uint16
-		RealIpHeader                       string         `toml:"real_ip_header"`
-		UseIpV6Network                     bool           `toml:"use_ipv6_network"`
-		ApiUrl                             string         `toml:"api_url"`
-		ApiSecret                          string         `toml:"api_secret"`
-		ApiTimeout                         types.Duration `toml:"api_timeout"`
-		LangCookie                         string         `toml:"lang_cookie"`
-		RecreateWorkers                    uint16         `toml:"recreate_workers"`
-		InnerRecreateWorkers               uint16         `toml:"inner_recreate_workers"`
-		BadgerReadConcurrency              uint16         `toml:"badger_read_concurrency"`
-		MaxInflightRequests                int            `toml:"max_inflight_requests"`
-		GeoipUrl                           string         `toml:"geoip_url"`
-		Development                        bool           `toml:"development"`
-		ToplistDataUrl                     string         `toml:"toplist_data_url"`
-		DefaultBlackholeRoute              string         `toml:"default_blackhole_route"`
-		CheckForBots                       bool           `toml:"check_for_bots"`
-		EnableAccessLog                    bool           `toml:"enable_access_log"`
-		DeletedTaxonomiesToSearch          bool           `toml:"deleted_taxonomies_to_search"`
-		DeletedTaxonomiesToSearchPermanent bool           `toml:"deleted_taxonomies_to_search_permanent"`
-		RandomizeRatio                     float64        `toml:"randomize_ratio"`
-		DebugRoute                         string         `toml:"debug_route"`
-		TranslateStreams                   uint16         `toml:"translate_streams"` // deprecated, kept for config compatibility
-		DefaultDomain                      string         `toml:"default_domain"`
-		CanonicalNoPagination              bool           `toml:"canonical_no_pagination"`
-		FrameAncestors                     []string       `toml:"frame_ancestors"`
-		MaxCommentsPerHour                 int            `toml:"max_comments_per_hour"`
-		AuthUrl                            string         `toml:"auth_url"`
+		RealIpHeader                       string                        `toml:"real_ip_header"`
+		UseIpV6Network                     bool                          `toml:"use_ipv6_network"`
+		ApiUrl                             string                        `toml:"api_url"`
+		ApiSecret                          string                        `toml:"api_secret"`
+		ApiTimeout                         types.Duration                `toml:"api_timeout"`
+		LangCookie                         string                        `toml:"lang_cookie"`
+		RecreateWorkers                    uint16                        `toml:"recreate_workers"`
+		InnerRecreateWorkers               uint16                        `toml:"inner_recreate_workers"`
+		BadgerReadConcurrency              uint16                        `toml:"badger_read_concurrency"`
+		MaxInflightRequests                int                           `toml:"max_inflight_requests"`
+		MaxInflightBacklog                 int                           `toml:"max_inflight_backlog"`
+		MaxInflightBacklogTimeout          types.Duration                `toml:"max_inflight_backlog_timeout"`
+		ThrottleLowPriorityBacklog         int                           `toml:"throttle_low_priority_backlog"`
+		ThrottleLowPriorityTimeout         types.Duration                `toml:"throttle_low_priority_timeout"`
+		ThrottleBotRetryAfter              int                           `toml:"throttle_bot_retry_after"`
+		ThrottleLowRetryAfter              int                           `toml:"throttle_low_retry_after"`
+		ThrottleNormalRetryAfter           int                           `toml:"throttle_normal_retry_after"`
+		FrequentUserThreshold              int                           `toml:"frequent_user_threshold"`
+		FrequentUserWindow                 types.Duration                `toml:"frequent_user_window"`
+		GeoipUrl                           string                        `toml:"geoip_url"`
+		Development                        bool                          `toml:"development"`
+		ToplistDataUrl                     string                        `toml:"toplist_data_url"`
+		DefaultBlackholeRoute              string                        `toml:"default_blackhole_route"`
+		CheckForBots                       bool                          `toml:"check_for_bots"`
+		EnableAccessLog                    bool                          `toml:"enable_access_log"`
+		DeletedTaxonomiesToSearch          bool                          `toml:"deleted_taxonomies_to_search"`
+		DeletedTaxonomiesToSearchPermanent bool                          `toml:"deleted_taxonomies_to_search_permanent"`
+		RandomizeRatio                     float64                       `toml:"randomize_ratio"`
+		DebugRoute                         string                        `toml:"debug_route"`
+		TranslateStreams                   uint16                        `toml:"translate_streams"` // deprecated, kept for config compatibility
+		DefaultDomain                      string                        `toml:"default_domain"`
+		CanonicalNoPagination              bool                          `toml:"canonical_no_pagination"`
+		FrameAncestors                     []string                      `toml:"frame_ancestors"`
+		MaxCommentsPerHour                 int                           `toml:"max_comments_per_hour"`
+		AuthUrl                            string                        `toml:"auth_url"`
+		FastReject                         bool                          `toml:"fast_reject"`
+		FastRejectPatterns                 []string                      `toml:"fast_reject_patterns"`
+		FastRejectRegexps                  []*regexp.Regexp              `toml:"-"`
+		NegativeCacheEnabled               bool                          `toml:"negative_cache_enabled"`
+		NegativeCacheContentItemTTL        types.Duration                `toml:"negative_cache_content_item_ttl"`
+		TradeGateMode                      string                        `toml:"trade_gate_mode"`
+		TradeGateExemptChina               bool                          `toml:"trade_gate_exempt_china"`
+		TradeGateExemptSEBots              bool                          `toml:"trade_gate_exempt_se_bots"`
+		SearchPowMode                      string                        `toml:"-"`
+		SearchPowDifficulty                int                           `toml:"pow_difficulty"`
+		SearchPowSecret                    string                        `toml:"pow_secret"`
+		SearchPowChallengeInflight         int                           `toml:"pow_challenge_max_inflight"`
+		SearchPowVerifyInflight            int                           `toml:"pow_verify_max_inflight"`
+		SearchPowSearchInflight            int                           `toml:"-"`
+		SearchCachedMaxInflight            int                           `toml:"-"`
+		SearchPowChallengeTTL              types.Duration                `toml:"pow_challenge_ttl"`
+		SearchPowProofTTL                  types.Duration                `toml:"pow_proof_ttl"`
+		SearchPowRules                     []types.SearchPowRule         `toml:"-"`
+		SearchPowCompiledRules             []types.SearchPowCompiledRule `toml:"-"`
+		// Deprecated aliases kept so existing global-config.toml still loads.
+		DeprecatedSearchPowMode              string         `toml:"search_pow_mode"`
+		DeprecatedSearchPowDifficulty        int            `toml:"search_pow_difficulty"`
+		DeprecatedSearchPowSecret            string         `toml:"search_pow_secret"`
+		DeprecatedSearchPowChallengeInflight int            `toml:"search_pow_challenge_max_inflight"`
+		DeprecatedSearchPowVerifyInflight    int            `toml:"search_pow_verify_max_inflight"`
+		DeprecatedSearchPowChallengeTTL      types.Duration `toml:"search_pow_challenge_ttl"`
+		DeprecatedSearchPowProofTTL          types.Duration `toml:"search_pow_proof_ttl"`
 	}
 	Frontend struct {
 		SitesPath                string   `toml:"sites_path"`
@@ -81,18 +122,18 @@ type (
 		RouteRedirectContentItem string   `toml:"route_redirect_content_item"`
 	}
 	Database struct {
-		Path            string         `toml:"path"`
-		LowMemory       bool           `toml:"low_memory"`
-		DebugBadger     bool           `toml:"debug_badger"`
-		Engine          string         `toml:"engine"`
-		SyncWrites      bool           `toml:"sync_writes"`
-		DetectConflicts bool           `toml:"detect_conflicts"`
-		RedisEnabled    bool           `toml:"redis_enabled"`
-		RedisAddr       string         `toml:"redis_addr"`
-		RedisUsername   string         `toml:"redis_username"`
-		RedisPassword   string         `toml:"redis_password"`
-		RedisDB         int            `toml:"redis_db"`
-		RedisPrefix     string         `toml:"redis_prefix"`
+		Path                    string         `toml:"path"`
+		LowMemory               bool           `toml:"low_memory"`
+		DebugBadger             bool           `toml:"debug_badger"`
+		Engine                  string         `toml:"engine"`
+		SyncWrites              bool           `toml:"sync_writes"`
+		DetectConflicts         bool           `toml:"detect_conflicts"`
+		RedisEnabled            bool           `toml:"redis_enabled"`
+		RedisAddr               string         `toml:"redis_addr"`
+		RedisUsername           string         `toml:"redis_username"`
+		RedisPassword           string         `toml:"redis_password"`
+		RedisDB                 int            `toml:"redis_db"`
+		RedisPrefix             string         `toml:"redis_prefix"`
 		RedisDialTimeout        types.Duration `toml:"redis_dial_timeout"`
 		RedisReadTimeout        types.Duration `toml:"redis_read_timeout"`
 		RedisWriteTimeout       types.Duration `toml:"redis_write_timeout"`
@@ -154,6 +195,7 @@ type (
 		TopContentPagination    types.Duration `toml:"top_content_pagination"`
 		TopCategories           types.Duration `toml:"top_categories"`
 		TopCategoriesPagination types.Duration `toml:"top_categories_pagination"`
+		NotFoundPage            types.Duration `toml:"not_found_page"`
 	}
 )
 
@@ -162,18 +204,63 @@ var apiVersionRegex = regexp.MustCompile(`^(.*)/v\d+/?$`)
 func InitConfig(configPath string) {
 	Config = &ConfigT{
 		General: General{
-			Nginx:                 true,
-			LangCookie:            "lng",
-			Development:           runtime.GOOS == "windows",
-			GeoipUrl:              "https://totaltraffictrader.com/geo/country.tar.gz",
-			RecreateWorkers:       50,
-			InnerRecreateWorkers:  50,
-			BadgerReadConcurrency: 64,
-			MaxInflightRequests:   400,
-			ToplistDataUrl:        "/_toplist_data.json",
-			ApiTimeout:            types.Duration(time.Second * 20),
-			FrameAncestors:        []string{"*"},
-			MaxCommentsPerHour:    120,
+			Nginx:                      true,
+			LangCookie:                 "lng",
+			Development:                runtime.GOOS == "windows",
+			GeoipUrl:                   "https://totaltraffictrader.com/geo/country.tar.gz",
+			RecreateWorkers:            50,
+			InnerRecreateWorkers:       50,
+			BadgerReadConcurrency:      64,
+			MaxInflightRequests:        400,
+			MaxInflightBacklog:         5000,
+			MaxInflightBacklogTimeout:  types.Duration(time.Second * 20),
+			ThrottleLowPriorityBacklog: 1000,
+			ThrottleLowPriorityTimeout: types.Duration(time.Second * 10),
+			ThrottleBotRetryAfter:      60,
+			ThrottleLowRetryAfter:      10,
+			ThrottleNormalRetryAfter:   5,
+			FrequentUserThreshold:      500,
+			FrequentUserWindow:         types.Duration(time.Second * 60),
+			ToplistDataUrl:             "/_toplist_data.json",
+			ApiTimeout:                 types.Duration(time.Second * 20),
+			FrameAncestors:             []string{"*"},
+			MaxCommentsPerHour:         120,
+			FastReject:                 true,
+			FastRejectPatterns: []string{
+				`(?i)\.php(?:$|[/?#])`,
+				`(?i)^/wp(?:-|/|$)`,
+				`(?i)^/wordpress(?:/|$)`,
+				`(?i)^/xmlrpc\.php$`,
+				`(?i)^/wp-login\.php$`,
+				`(?i)^/wp-admin(?:/|$)`,
+				`(?i)^/wp-content(?:/|$)`,
+				`(?i)^/wp-includes(?:/|$)`,
+				`(?i)^/admin(?:/|$)`,
+				`(?i)^/phpmyadmin(?:/|$)`,
+				`(?i)^/pma(?:/|$)`,
+				`(?i)^/mysql(?:/|$)`,
+				`(?i)^/cgi-bin(?:/|$)`,
+				`(?i)^/\.env(?:$|[/?#])`,
+				`(?i)^/\.git(?:/|$)`,
+				`(?i)^/vendor(?:/|$)`,
+				`(?i)^/composer\.(?:json|lock)$`,
+				`(?i)^/config\.php$`,
+			},
+			NegativeCacheEnabled:        true,
+			NegativeCacheContentItemTTL: types.Duration(time.Minute * 10),
+			TradeGateMode:               "off",
+			TradeGateExemptChina:        true,
+			TradeGateExemptSEBots:       true,
+			// Must stay in sync with pow.DefaultDifficulty (21 targets
+			// ~0.7-0.9s with the pure-JS worker on desktop).
+			SearchPowMode:              "off",
+			SearchPowDifficulty:        21,
+			SearchPowChallengeInflight: 0, // unlimited
+			SearchPowVerifyInflight:    0, // unlimited
+			SearchPowSearchInflight:    10,
+			SearchCachedMaxInflight:    100,
+			SearchPowChallengeTTL:      types.Duration(time.Minute * 2),
+			SearchPowProofTTL:          types.Duration(time.Minute * 5),
 		},
 		Frontend: Frontend{
 			MaxDmcaMinute:            5,
@@ -239,6 +326,7 @@ Guidelines:
 			Long:                    types.Duration(time.Minute * 30),
 			LongPagination:          types.Duration(time.Minute * 30),
 			ContentItem:             types.Duration(time.Minute * 60),
+			NotFoundPage:            types.Duration(time.Minute * 30),
 		},
 	}
 	if _, err := toml.DecodeFile(configPath, Config); err != nil {
@@ -267,5 +355,110 @@ Guidelines:
 	if Config.Database.RedisCompressionMinSize < 0 {
 		log.Println("redis_compression_min_size can't be negative, set to 1024")
 		Config.Database.RedisCompressionMinSize = 1024
+	}
+	CompileFastRejectPatterns()
+	NormalizeSearchPowConfig()
+}
+
+// NormalizeSearchPowConfig validates and normalizes the global search PoW
+// settings: mode (fail-open when enforce is configured without a secret),
+// difficulty bounds, limit/TTL defaults and CIDR rule compilation.
+func NormalizeSearchPowConfig() {
+	g := &Config.General
+	if g.SearchPowSecret == "" {
+		g.SearchPowSecret = g.DeprecatedSearchPowSecret
+	}
+	if g.SearchPowSecret == "" {
+		g.SearchPowSecret = derivePowSecret(Config.Frontend.SecretKey, g.ApiSecret)
+	}
+	if g.SearchPowDifficulty == 0 {
+		g.SearchPowDifficulty = g.DeprecatedSearchPowDifficulty
+	}
+	if g.SearchPowChallengeTTL == 0 {
+		g.SearchPowChallengeTTL = g.DeprecatedSearchPowChallengeTTL
+	}
+	if g.SearchPowProofTTL == 0 {
+		g.SearchPowProofTTL = g.DeprecatedSearchPowProofTTL
+	}
+	if g.SearchPowMode == "" {
+		g.SearchPowMode = g.DeprecatedSearchPowMode
+	}
+	Config.General.SearchPowMode = strings.ToLower(strings.TrimSpace(Config.General.SearchPowMode))
+	if Config.General.SearchPowMode != "enforce" {
+		Config.General.SearchPowMode = "off"
+	}
+	if Config.General.SearchPowSecret == "" {
+		// No signing secret: require_pow fails open. Old search_pow_mode=enforce
+		// without a secret used to do the same.
+		if Config.General.SearchPowMode == "enforce" {
+			log.Printf("pow_secret is empty; PoW fails open")
+		}
+		Config.General.SearchPowMode = "off"
+	}
+	if Config.General.SearchPowDifficulty < types.SearchPowMinDifficulty {
+		log.Printf("search_pow_difficulty %d is below the minimum %d, clamping to %d", Config.General.SearchPowDifficulty, types.SearchPowMinDifficulty, types.SearchPowMinDifficulty)
+		Config.General.SearchPowDifficulty = types.SearchPowMinDifficulty
+	} else if Config.General.SearchPowDifficulty > types.SearchPowMaxDifficulty {
+		log.Printf("search_pow_difficulty %d is above the maximum %d, clamping to %d", Config.General.SearchPowDifficulty, types.SearchPowMaxDifficulty, types.SearchPowMaxDifficulty)
+		Config.General.SearchPowDifficulty = types.SearchPowMaxDifficulty
+	}
+	if Config.General.SearchPowChallengeInflight < 0 {
+		Config.General.SearchPowChallengeInflight = 0
+	}
+	if Config.General.SearchPowVerifyInflight < 0 {
+		Config.General.SearchPowVerifyInflight = 0
+	}
+	if Config.General.SearchPowSearchInflight < 0 {
+		Config.General.SearchPowSearchInflight = 10
+	}
+	if Config.General.SearchCachedMaxInflight < 0 {
+		Config.General.SearchCachedMaxInflight = 100
+	}
+	if Config.General.SearchPowChallengeTTL < 0 {
+		Config.General.SearchPowChallengeTTL = types.Duration(time.Minute * 2)
+	}
+	if Config.General.SearchPowProofTTL < 0 {
+		Config.General.SearchPowProofTTL = types.Duration(time.Minute * 5)
+	}
+	Config.General.SearchPowCompiledRules = Config.General.SearchPowCompiledRules[:0]
+	for _, rule := range Config.General.SearchPowRules {
+		compiled := types.SearchPowCompiledRule{SearchPowRule: rule}
+		for _, raw := range rule.Cidrs {
+			prefix, err := netip.ParsePrefix(raw)
+			if err != nil {
+				log.Printf("invalid search_pow_rule cidr %q skipped: %v", raw, err)
+				continue
+			}
+			compiled.Prefixes = append(compiled.Prefixes, prefix)
+		}
+		Config.General.SearchPowCompiledRules = append(Config.General.SearchPowCompiledRules, compiled)
+	}
+}
+
+// derivePowSecret builds a domain-separated HMAC from an existing config
+// secret so operators do not have to invent a second key. secret_key wins
+// over api_secret. Empty inputs stay empty (require_pow fails open).
+func derivePowSecret(secretKey, apiSecret string) string {
+	base := secretKey
+	if base == "" {
+		base = apiSecret
+	}
+	if base == "" {
+		return ""
+	}
+	mac := hmac.New(sha256.New, []byte(base))
+	mac.Write([]byte("totaltube-frontend/pow"))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func CompileFastRejectPatterns() {
+	Config.General.FastRejectRegexps = Config.General.FastRejectRegexps[:0]
+	for _, pattern := range Config.General.FastRejectPatterns {
+		re, err := regexp.Compile(pattern)
+		if err != nil {
+			log.Printf("invalid fast_reject_patterns regex %q: %v", pattern, err)
+			continue
+		}
+		Config.General.FastRejectRegexps = append(Config.General.FastRejectRegexps, re)
 	}
 }

@@ -56,6 +56,14 @@ func TestMain(m *testing.M) {
 	}
 	db.InitDB()
 	code := m.Run()
+	// Drain the async cache store pipeline before restoring the config and
+	// closing the DB: the batch store workers read internal.Config while
+	// flushing, and a flush still in flight here would race the restore
+	// below (the cached-search fast path tests populate the page cache, so
+	// this binary always has pending store jobs).
+	if err := drainCacheStore(); err != nil {
+		panic(err)
+	}
 	db.BeforeClose()
 	internal.Config = previousConfig
 	_ = os.RemoveAll(dbPath)
@@ -170,8 +178,8 @@ func TestStaticPageHandlerWrongType(t *testing.T) {
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("expected status %d, got %d: %s", http.StatusNotFound, rr.Code, rr.Body.String())
 	}
-	if !strings.Contains(rr.Body.String(), "static page not found") {
-		t.Fatalf("expected static page not found body, got: %s", rr.Body.String())
+	if !strings.Contains(rr.Body.String(), "Page not found") {
+		t.Fatalf("expected Page not found body, got: %s", rr.Body.String())
 	}
 }
 
@@ -185,8 +193,96 @@ func TestStaticPageHandlerNotFound(t *testing.T) {
 	if rr.Code != http.StatusNotFound {
 		t.Fatalf("expected status %d, got %d: %s", http.StatusNotFound, rr.Code, rr.Body.String())
 	}
-	if !strings.Contains(rr.Body.String(), "static page not found") {
-		t.Fatalf("expected static page not found body, got: %s", rr.Body.String())
+	if !strings.Contains(rr.Body.String(), "Page not found") {
+		t.Fatalf("expected Page not found body, got: %s", rr.Body.String())
+	}
+}
+
+func TestOutput404SharedCacheRendersDynamicPerRequest(t *testing.T) {
+	initStaticPageTemplatePongo()
+
+	sitePath := t.TempDir()
+	templatesDir := filepath.Join(sitePath, "templates")
+	if err := os.MkdirAll(templatesDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	template := `static:{{ uri }}|{{ request_uri }}|{{ query.foo }}|{{ headers.X-Leak }}|{{ cookies.secret }}|{{ ip }}|{{ user_agent }}|{{ group_id }}|{{ page }}{% dynamic %}dynamic:{{ uri }}|{{ request_uri }}|{{ query.foo }}|{{ headers.X-Leak }}|{{ cookies.secret }}|{{ ip }}|{{ user_agent }}|{{ group_id }}|{{ page }}{% enddynamic %}`
+	if err := os.WriteFile(filepath.Join(templatesDir, "404.twig"), []byte(template), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	config := types.NewConfig()
+	config.Hostname = "cache404.test"
+	config.General.DefaultLanguage = "en"
+	config.General.MinifyHtml = false
+
+	serve := func(target, headerValue, cookieValue, ip string) string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		req.Host = config.Hostname
+		req.Header.Set("User-Agent", "ua-"+headerValue)
+		req.Header.Set("X-Leak", headerValue)
+		req.AddCookie(&http.Cookie{Name: "secret", Value: cookieValue})
+		routeCtx := chi.NewRouteContext()
+		routeCtx.URLParams.Add("page", "99")
+		ctx := context.WithValue(req.Context(), chi.RouteCtxKey, routeCtx)
+		ctx = context.WithValue(ctx, types.ContextKeyConfig, config)
+		ctx = context.WithValue(ctx, types.ContextKeyPath, sitePath)
+		ctx = context.WithValue(ctx, types.ContextKeyHostName, config.Hostname)
+		ctx = context.WithValue(ctx, types.ContextKeyLang, "en")
+		ctx = context.WithValue(ctx, types.ContextKeyIp, ip)
+		req = req.WithContext(ctx)
+		rr := httptest.NewRecorder()
+		Output404(rr, req, "first request specific error: "+target)
+		if rr.Code != http.StatusNotFound {
+			t.Fatalf("expected 404, got %d: %s", rr.Code, rr.Body.String())
+		}
+		return rr.Body.String()
+	}
+
+	body1 := serve("/missing-one?foo=one", "header-one", "cookie-one", "8.8.8.8")
+	body2 := serve("/missing-two?foo=two", "header-two", "cookie-two", "9.9.9.9")
+
+	staticOf := func(body string) string {
+		idx := strings.Index(body, "dynamic:")
+		return body[:idx]
+	}
+	dynamicOf := func(body string) string {
+		idx := strings.Index(body, "dynamic:")
+		return body[idx:]
+	}
+
+	// The cached skeleton (static part) must stay stable and leak no request data.
+	static1, static2 := staticOf(body1), staticOf(body2)
+	if static1 != static2 {
+		t.Fatalf("shared 404 cache should render stable static part, got:\nfirst: %s\nsecond: %s", static1, static2)
+	}
+	for _, leaked := range []string{"missing-one", "missing-two", "foo=one", "foo=two", "header-one", "header-two", "cookie-one", "cookie-two", "8.8.8.8", "9.9.9.9", "ua-header", "99"} {
+		if strings.Contains(static1, leaked) {
+			t.Fatalf("404 static part leaked request-specific value %q: %s", leaked, static1)
+		}
+	}
+
+	// Dynamic blocks render after the cache fetch, per request, with the real
+	// request context (they never enter the shared cache).
+	for _, tc := range []struct {
+		dynamic string
+		want    []string
+		notWant []string
+	}{
+		{dynamicOf(body1), []string{"missing-one", "foo=one", "cookie-one", "8.8.8.8", "ua-header-one"}, []string{"missing-two", "foo=two", "cookie-two", "9.9.9.9", "ua-header-two"}},
+		{dynamicOf(body2), []string{"missing-two", "foo=two", "cookie-two", "9.9.9.9", "ua-header-two"}, []string{"missing-one", "foo=one", "cookie-one", "8.8.8.8", "ua-header-one"}},
+	} {
+		for _, want := range tc.want {
+			if !strings.Contains(tc.dynamic, want) {
+				t.Fatalf("404 dynamic part should contain request value %q, got: %s", want, tc.dynamic)
+			}
+		}
+		for _, notWant := range tc.notWant {
+			if strings.Contains(tc.dynamic, notWant) {
+				t.Fatalf("404 dynamic part leaked other request's value %q: %s", notWant, tc.dynamic)
+			}
+		}
 	}
 }
 

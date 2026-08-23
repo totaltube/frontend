@@ -1,0 +1,968 @@
+Totaltube Frontend AI Guide
+===========================
+
+Purpose
+-------
+Use this guide when helping a user configure a Totaltube Frontend site, write Twig/Pongo2 templates, create custom JavaScript functions, create custom JavaScript routes, tune routing, tune assets, or explain template variables.
+
+This is a site-configuration guide. Do not direct users to change Totaltube Frontend itself. Work with site configuration, templates, extensions, SCSS, TypeScript/JavaScript, public assets, and deployment configuration only.
+
+Core mental model
+-----------------
+Totaltube Frontend is a Go frontend server for Totaltube Minion API. A site is a folder inside configured `sites_path`. Each site usually contains:
+
+- `config.toml` - site routes, language settings, page sizes, JS/SCSS entries, custom variables.
+- `config-translations.toml` - optional site-specific translation strings for `translate*` helpers.
+- `templates/` - Twig/Pongo2 templates such as `content-item.twig`, `category.twig`, `search.twig`.
+- `extensions/` - custom JavaScript functions and custom route handlers.
+- `scss/` - SCSS source entries.
+- `js/` - TypeScript/JavaScript source entries.
+- `public/` - generated and static public assets.
+
+Common user goals
+-----------------
+When user asks for help, classify task into one of these site-level goals:
+
+1. Routing/setup - edit `config.toml` route patterns, params, multilingual domains, custom routes.
+2. Template work - edit `.twig` files, add cards, lists, SEO tags, pagination, alternates, static assets.
+3. Data fetching - use `{% fetch %}` tags or built-in helper functions to load content, taxonomies, static pages, searches.
+4. Custom function - create `extensions/function-{name}.js` and call `{name}()` from templates.
+5. Custom route - add `[routes.custom] name = "/path"` and create `extensions/route-{name}.js`.
+6. Assets - edit SCSS/TS source entries; do not manually compile them.
+7. Comments/DMCA/SEO - configure endpoints, forms, captcha, meta, canonical, alternates, sitemap behavior.
+
+Golden rules
+------------
+- Do not change Totaltube Frontend itself for normal site customization.
+- Do not invent helpers. Prefer documented tags/functions below.
+- Do not manually compile SCSS or TypeScript; server rebuilds configured entries.
+- Do not write Markdown syntax inside task comments or templates expecting BBCode; templates use Twig/Pongo2 syntax.
+- Do not put secrets into templates or public JS.
+- Preserve existing site style and naming.
+- Keep user-facing documentation and instructions about behavior, not source file locations.
+
+Global configuration essentials
+-------------------------------
+Global config is usually `global-config.toml`.
+
+Important sections:
+
+```toml
+[general]
+port = 8380
+real_ip_header = ""
+api_url = "http://minion-api-server/api/v1"
+api_secret = "secret"
+api_timeout = "5s"
+debug = false
+canonical_no_pagination = false
+frame_ancestors = ["*"]
+
+[frontend]
+sites_path = "sites"
+secret_key = "random-secret"
+captcha_key = ""
+captcha_secret = ""
+max_dmca_minute = 5
+captcha_whitelist = []
+
+[database]
+path = "database"
+backup_path = "database-backup"
+
+[cache_timeouts]
+content_item = "1 hour"
+search = "1 hour"
+popular = "30 minutes"
+new = "30 minutes"
+category = "3 minutes"
+top_content = "3 minutes"
+top_categories = "3 minutes"
+```
+
+Site routing essentials
+-----------------------
+Each site has `config.toml`. Main route examples:
+
+```toml
+[routes]
+top_categories = "/"
+top_content = "/top"
+autocomplete = "/autocomplete"
+search = "/search/{query}"
+popular = "/best"
+new = "/new"
+long = "/long"
+model = "/model/{slug}"
+models = "/models"
+category = "/category/{slug}"
+channel = "/channel/{slug}"
+content_item = "/video/{category}/{slug}"
+static_page = "/page/{slug}"
+static_pages = "/pages"
+static_pages_pagination = "/pages/{page}"
+fake_player = "/player/{slug}"
+video_embed = "/embed/{slug}"
+dmca = "/dmca"
+out = "/c"
+language_template = "/{lang}{route}"
+```
+
+Rules:
+- Empty route disables that page.
+- `content_item`, `category`, `model`, `channel`, `static_page`, `fake_player`, `video_embed` generally need `{slug}` or `{id}`.
+- `{page}` is for pagination routes.
+- `language_template` wraps routes when `multi_language = true`.
+- Dedicated language domains can use clean URLs without language prefix.
+- Host is chosen by request host, aliases, or language domain settings. `localhost` can have local fallback behavior.
+
+Custom routes
+-------------
+Add route in `config.toml`:
+
+```toml
+[routes.custom]
+landing = "/landing/{slug}"
+```
+
+Create `extensions/route-landing.js`:
+
+```javascript
+function cacheKey() {
+  return "landing:" + params.slug
+}
+
+function cacheTtl() {
+  return 3600
+}
+
+function prepare() {
+  return {
+    title: "Landing",
+    slug: params.slug,
+  }
+}
+
+function render() {
+  // Return nothing to render templates/custom-landing.twig.
+  // Return string to send raw body.
+  // Return object to send JSON.
+}
+```
+
+Custom route functions:
+- `cacheKey()` returns cache key string. Use params/query for uniqueness.
+- `cacheTtl()` returns cache TTL in seconds. Return `0` or falsey for no page cache.
+- `prepare()` returns variables added to template context.
+- `render()` controls output. Empty result renders `custom-{route_name}.twig`; string is raw body; object becomes JSON.
+
+Custom JavaScript functions
+---------------------------
+Create `extensions/function-{name}.js`:
+
+```javascript
+function myHelper(value) {
+  log("myHelper", value)
+  return String(value).toUpperCase()
+}
+```
+
+Use in Twig:
+
+```twig
+{{ myHelper(content_item.Title) }}
+```
+
+Custom functions can access normal template context variables and helpers via transparent context proxy: `config`, `global_config`, `params`, `query`, `cookies`, `headers`, `ip`, `lang`, `fetch`, `link`, `translate`, `log`, etc.
+
+Template syntax basics
+----------------------
+Totaltube templates use Twig/Pongo2-like syntax:
+
+```twig
+{{ variable }}
+{% if condition %}...{% endif %}
+{% for item in content.Items %}...{% endfor %}
+{% include "partials/card.twig" %}
+{% set x = "value" %}
+```
+
+Built-in templates commonly used:
+- `top-categories.twig`
+- `top-content.twig`
+- `popular.twig`
+- `new.twig`
+- `long.twig`
+- `category.twig`
+- `model.twig`
+- `models.twig`
+- `channel.twig`
+- `search.twig`
+- `content-item.twig`
+- `static-page.twig`
+- `static-pages.twig`
+- `fake-player.twig`
+- `video-embed.twig`
+- `404.twig`
+- `500.twig`
+- `sitemap.twig`, `sitemap-video.twig`
+
+Common context variables
+------------------------
+Available in templates and custom functions:
+
+- `now` - current time.
+- `page_template` - current template/page type.
+- `lang` - current language object.
+- `languages` - available languages.
+- `page` - current page number.
+- `host` - current hostname.
+- `uri` - current URI.
+- `params` - route params.
+- `query` - querystring params as object.
+- `querystring` - raw querystring.
+- `canonical_query` - canonical query parameters.
+- `config` - current site config as object with CamelCased fields.
+- `global_config` - global config as object with CamelCased fields.
+- `route` - current route name.
+- `nocache` - true when page requested with nocache param.
+- `cookies`, `headers`, `ip`, `user_agent` - request-bound values, best used with dynamic/no-cache context.
+- `country_group`, `group_id`, `country_group_id` - country group info for current visitor.
+- `log(...args)` - write debug info to server log.
+
+Page-specific variables
+-----------------------
+- `category.twig`: `category`, `content`, `total`, `from`, `to`, `page`, `pages`.
+- `channel.twig`: `channel`, `content`, `total`, `from`, `to`, `page`, `pages`.
+- `model.twig`: `model`, `content`, `total`, `from`, `to`, `page`, `pages`.
+- `models.twig`: `content`, `total`, `from`, `to`, `page`, `pages`.
+- `content-item.twig`: `content_item`, `related`.
+- `static-page.twig`: `static_page`.
+- `static-pages.twig`: `static_pages`, `total`, `from`, `to`, `page`, `pages`.
+- `fake-player.twig`: `content_item`, `related`.
+- `popular.twig`, `new.twig`, `long.twig`, `top-content.twig`: `content`, `total`, `from`, `to`, `page`, `pages`.
+- `top-categories.twig`: `content`, `total`, `from`, `to`, `page`, `pages`.
+- `search.twig`: `query`, `content`, `total`, `from`, `to`, `page`, `pages`.
+- `500.twig`: `error`.
+
+Custom filters
+--------------
+Available filters:
+
+- `dump`
+- `splitUp`
+- `from`
+- `max`
+- `translate`
+- `thumb`
+- `thumb_template`
+- `boolean`
+- `string`
+- `htmlentities`
+- `base64_raw_url`
+
+Special tags
+------------
+
+### `{% fetch %}...{% endfetch %}`
+
+Fetches data and exposes result inside tag body. Common sources:
+
+```twig
+{% fetch "content", sort = "popular", amount = 20 %}
+  {% for item in fetched_content.Items %}
+    {{ item.Title }}
+  {% endfor %}
+{% endfetch %}
+```
+
+Supported families:
+- `content` - fetched into `fetched_content`.
+- `static_pages` - fetched into `fetched_content`.
+- `categories` - fetched into `fetched_categories`.
+- `models` - fetched into `fetched_models`.
+- `channels` - fetched into `fetched_channels`.
+- `searches` - fetched into `fetched_searches`.
+
+Common fetch params:
+- `lang`
+- `page`
+- `amount`
+- `sort`
+- `timeframe`
+- `category_id`, `category_slug`
+- `model_id`, `model_slug`
+- `channel_id`, `channel_slug`
+- `search_query`
+- `duration_gte`, `duration_lt`
+- `tag`
+- `group_id`
+- `cache`
+
+### `{% link %}`
+
+Build route URL:
+
+```twig
+{% link "content_item", slug = item.Slug, category = item.MainCategory.Slug %}
+{% link "category", slug = category.Slug %}
+{% link "search", query = "cats" %}
+```
+
+Special options:
+- `out = true` - generate click-counting URL.
+- `with_trade = true` - generate trade redirect URL.
+- `full_url = true` - absolute URL.
+- `lang = "ru"` - link for another language.
+
+### SEO/link tags
+
+```twig
+{% canonical %}
+{% alternate "ru" %}
+{% alternates %}
+{% sitemap_alternates %}
+{% page_link 2 %}
+{% prevnext %}
+```
+
+### Utility tags
+
+```twig
+{% dynamic include "partials/dynamic.twig" %}
+{% sort categories type="title" %}
+{% repeat 3 %}...{% endrepeat %}
+{% dilute ratio=50 %}...{% enddilute %}
+{% cdata %}raw xml text{% endcdata %}
+```
+
+Use `{% dynamic %}` for parts that depend on cookies, headers, IP, country, or other request-only values that must not be page-cached.
+
+Built-in helper functions
+-------------------------
+
+Formatting, encoding, hash:
+- `time8601(t)`
+- `duration8601(seconds)`
+- `time_ago(t)`
+- `format_duration(duration)`
+- `htmlentities(value)`
+- `slugify(value)`
+- `base64(value)`, `base64_url(value)`, `base64_raw_url(value)`
+- `pack_json(value)`, `unpack_json(value)`
+- `md5(value)`, `sha1(value)`, `sha256(value)`, `sha384(value)`, `sha512(value)`
+- `hmac_sha1(secret, value)`, `hmac_sha256(secret, value)`, `hmac_sha512(secret, value)`
+- `cloudflare_hmac(...)`
+
+i18n:
+- `translate(text)`
+- `translate_title(item)`
+- `translate_description(item)`
+- `translate_query(query)`
+
+Routing/assets:
+- `link(routeOrUrl, key, value, ...)`
+- `alternate_url(lang)`
+- `static(path)`
+- `pagination()`
+
+Request/response helpers:
+- `set_cookie(name, value, expire)` - best in dynamic/no-cache context.
+- `redirect_to(url, status)` - use from custom/dynamic logic when response redirect is needed.
+- `custom_send(body, status, contentType)` - send custom response.
+- `country()` and `country_group()` - request country helpers.
+- `parse_ua()` or `parse_ua(userAgent)` - parse user agent.
+- `log(...args)` - write server log.
+
+Data helpers:
+- `get_content("sort", "rand1", "amount", 10)`
+- `get_top_content("page", page)`
+- `get_top_categories("page", page)`
+- `get_content_item("lang", lang.Code, "slug", slug, "related_amount", 12, "orfl", true, "group_id", group_id, "cache", "10 minutes")`
+- `get_static_page("slug", "about")`
+- `get_static_pages("amount", 10, "page", 1)`
+- `get_models_list("amount", 50, "sort", "title")`
+- `get_categories_list("amount", 100, "sort", "popular")`
+- `get_channels_list("amount", 50, "sort", "total")`
+- `get_category_top("category_slug", slug, "page", 1)`
+- `get_category("slug", slug)`
+- `get_model("slug", slug)`
+- `get_top_searches("amount", 20)`
+- `get_random_searches("amount", 20, "min_searches", 10)`
+- `add_random_content(items, amount)`
+- `merge(array1, array2)`
+- `xor_id(id)`
+
+Temporary variables:
+- `set_var(name, value)`
+- `get_var(name)`
+
+Example:
+
+```twig
+{% set random = get_content("sort", "rand1", "amount", 6) %}
+{% for item in random.Items %}
+  <a href="{% link "content_item", slug = item.Slug %}">{{ item.Title }}</a>
+{% endfor %}
+```
+
+Multilingual sites
+------------------
+Site config can define:
+
+```toml
+[general]
+multi_language = true
+default_language = "en"
+no_redirect_default_language = false
+no_detect_language = false
+
+[language_domains]
+en = "example.com"
+de = "de.example.com:dedicated"
+```
+
+Template tools:
+
+```twig
+{% canonical %}
+{% alternates %}
+{% alternate "de" %}
+<a href="{{ alternate_url("de") }}">Deutsch</a>
+```
+
+If domain ends with `:dedicated`, language pages use that host without language prefix.
+
+Site translation file
+---------------------
+
+Use `config-translations.toml` next to site `config.toml` for site-specific UI/template translations. This file is optional but preferred for maintaining translated text separately from route/layout config.
+
+Recommended format:
+
+```toml
+[translations.ru]
+"Categories" = "Категории"
+"Search" = "Поиск"
+
+[translations.de]
+"Categories" = "Kategorien"
+"Search" = "Suche"
+```
+
+Rules for AI assistance:
+
+- Use `[translations.<language_code>]` sections.
+- Keys must be original strings passed to `translate()`, `translate_title()`, `translate_description()`, `translate_query()`, or the `translate` filter.
+- Values are translated strings.
+- Prefer `{{ translate("Text") }}` in templates and add the translation to `config-translations.toml`; do not hardcode language-specific strings in templates unless the template is intentionally language-specific.
+- `config-translations.toml` augments site translations from `config.toml`; same language/string entries can override earlier values.
+- `totaltube-frontend translate` can create/update this file, fill missing strings, reuse translation memory from other sites, normalize language key casing, and remove translations for strings no longer used in templates/extensions.
+- When hand-editing translations, keep TOML string quoting valid, especially for quotes and multiline text.
+
+Static pages
+------------
+Routes:
+
+```toml
+[routes]
+static_page = "/page/{slug}"
+static_pages = "/pages"
+static_pages_pagination = "/pages/{page}"
+```
+
+Templates:
+- `static-page.twig` receives `static_page`.
+- `static-pages.twig` receives `static_pages` plus pagination fields.
+
+Static pages use content-like result objects and can have `Type == "static-page"`, cover URL, HTML content and attachments depending on API data.
+
+Comments
+--------
+Comments are available under configured comments API path, usually `/api-comments`.
+
+Common endpoints:
+- `GET /list`
+- `GET /thread`
+- `POST /add`
+- `POST /delete`
+- `POST /{commentId}/like`
+- `POST /{commentId}/dislike`
+
+Users authenticate comments with `X-Comment-Token`. Admin emails in `[comments].admin_emails` can moderate more broadly.
+
+DMCA/captcha
+------------
+DMCA route is configured by `[routes].dmca`. Global captcha options:
+
+```toml
+[frontend]
+captcha_key = ""
+captcha_secret = ""
+max_dmca_minute = 5
+captcha_whitelist = []
+```
+
+Assets
+------
+Site config can define JavaScript and SCSS entries:
+
+```toml
+[javascript]
+entries = ["main.ts", "video.ts"]
+minify = true
+
+[scss]
+entries = ["main.scss"]
+minify = true
+```
+
+Rules:
+- Edit files in `js/` and `scss/`.
+- Output goes to public assets according to site config.
+- Do not manually compile; running server rebuilds on changes in development.
+- Use `{{ static("main.css") }}` or `{{ static("main.js") }}` in templates.
+
+Good answer patterns for AI
+---------------------------
+When helping user:
+
+1. Identify site folder and exact file type: `config.toml`, `.twig`, extension JS, SCSS/TS.
+2. Use existing routes and helpers before adding custom code.
+3. For template data lists, prefer `{% fetch %}` if data is local to a block; prefer `get_*` helpers if assigning result to variable reads cleaner.
+4. For request-specific behavior, wrap with `{% dynamic %}` or avoid page cache.
+5. For custom routes, always include `cacheKey`, `cacheTtl`, `prepare`, `render` semantics.
+6. For SEO, include `{% canonical %}`, `{% alternates %}` and pagination tags where relevant.
+7. For links, use `{% link %}`/`link()` rather than hardcoding URLs.
+8. For assets, edit source entries; do not run external build commands unless user explicitly asks for production build behavior.
+
+Common mistakes to avoid
+------------------------
+- Hardcoding `/en/` language prefixes instead of using route helpers.
+- Hardcoding content URLs instead of `{% link "content_item" %}`.
+- Using request values (`cookies`, `ip`, `headers`) in cached page body without `{% dynamic %}`.
+- Creating custom JS helper when `fetch` or `get_*` already solves it.
+- Returning object from custom route `render()` when user expected HTML template; object becomes JSON.
+- Forgetting route params in `cacheKey()` for custom routes.
+- Manually compiling SCSS/TS.
+- Storing secrets in templates or public JavaScript.
+
+Quick examples
+--------------
+
+Content cards:
+
+```twig
+{% fetch "content", sort = "popular", amount = 12 %}
+  {% for item in fetched_content.Items %}
+    <article>
+      <a href="{% link "content_item", slug = item.Slug %}">
+        <img src="{{ item|thumb }}" alt="{{ item.Title|htmlentities }}">
+        <h3>{{ item.Title }}</h3>
+      </a>
+    </article>
+  {% endfor %}
+{% endfetch %}
+```
+
+Pagination:
+
+```twig
+{% for item in pagination() %}
+  {% if item.Type == "page" %}
+    <a href="{% page_link item.Page %}"{% if item.State == "active" %} class="active"{% endif %}>{{ item.Page }}</a>
+  {% endif %}
+{% endfor %}
+{% prevnext %}
+```
+
+Dynamic country block:
+
+```twig
+{% dynamic include "partials/country-offer.twig" %}
+```
+
+Inside `partials/country-offer.twig`:
+
+```twig
+{% if country_group_id == 2 %}
+  Special offer
+{% endif %}
+```
+
+Custom JS function:
+
+```javascript
+function safeTitle(item) {
+  if (!item || !item.Title) return ""
+  return htmlentities(item.Title)
+}
+```
+
+Use:
+
+```twig
+{{ safeTitle(content_item) }}
+```
+
+Command notes
+-------------
+Common commands:
+
+```shell
+./bin/totaltube-frontend -c global-config.toml start
+totaltube-frontend install
+totaltube-frontend translate
+totaltube-frontend cleanup-sites
+```
+
+`backup` command is reserved and currently should not be presented as a working backup solution.
+
+Internal process entrypoints are not user-facing commands and should not be suggested in site-operator docs.
+
+Template data types
+-------------------
+
+Use these fields and methods in templates and custom JavaScript when rendering API results.
+
+### ContentResults
+
+Returned by content list helpers and content fetches.
+
+- `Total` integer - total amount of content items matching query.
+- `From` integer - starting index of current page.
+- `To` integer - ending index of current page.
+- `Page` integer - current page number.
+- `Pages` integer - total pages.
+- `Items` array of `ContentResult`.
+- `Title` string - title for category/model/channel-filtered result.
+- `Related` array of `RelatedItem`.
+
+### ContentResult
+
+Single content item.
+
+- `Id` integer.
+- `Title` string.
+- `TitleTranslated` boolean.
+- `OriginalTitle` string.
+- `Description` string.
+- `Channel` `ChannelShortResult`.
+- `Link` string - external URL for `"video-link"`.
+- `CreatedAt` time.
+- `Dated` time.
+- `Duration` `ContentDuration` seconds.
+- `Tags` array of strings.
+- `Keywords` array of strings.
+- `Type` string: `"video-embed"`, `"video-link"`, `"video"`, `"gallery"`, `"static-page"`.
+- `Priority` integer.
+- `User` `ContentResultUser`.
+- `Categories` array of `TaxonomyResult`.
+- `Models` array of `TaxonomyResult`.
+- `RotationStatus` string: `"casting"` or `"normal"`.
+- `Ctr` float.
+- `Views` integer.
+- `SourceSiteId` string.
+- `SourceSiteUniqueId` string.
+- `CustomData` `CustomData`.
+- `CustomTranslations` `CustomTranslations`.
+- `CoverURL` string - static-page cover URL.
+- `Attachments` array of `ContentAttachment`.
+
+Methods:
+
+- `GetThumbFormat(formatName? string)` -> `ThumbFormat`.
+- `ThumbTemplate(formatName? string)` -> string URL template with `%d` placeholder.
+- `Thumb(formatName? string)` -> thumbnail URL.
+- `HiresThumb(formatName? string)` -> high-resolution thumbnail URL or standard thumbnail.
+- `SelectedThumb(formatName? string)` -> selected thumbnail index.
+- `MainCategorySlug(defaultName? string)` -> main category slug or default.
+- `HasCustomField(fieldName string)` -> boolean.
+- `CustomField(fieldName string)` -> value or null.
+- `HasCustomTranslation(key string)` -> boolean.
+- `CustomTranslation(key string)` -> string.
+- `GetVideoHotlinkInfo()` -> `VideoHotlinkInfo`.
+- `GetVideoWidth()` -> integer.
+- `GetVideoHeight()` -> integer.
+- `GetVideoPoster()` -> string.
+- `GetVideoLink()` -> string.
+- `GetVideoPreview(formatName? string, previewType? string)` -> preview URL.
+
+### ThumbFormat
+
+- `Name` string.
+- `Amount` integer.
+- `Width` integer.
+- `Height` integer.
+- `Type` string: `"png"`, `"jpg"`, `"webp"`.
+- `Retina` boolean.
+
+### ContentGalleryInfo
+
+- `Name` string.
+- `Type` string: `"jpg"`, `"webp"`, `"png"`.
+- `Items` array of `Size` full-size image dimensions.
+- `PreviewItems` array of `Size` preview image dimensions.
+
+### ContentItemResult
+
+Extends `ContentResult` for item pages.
+
+- `Related` array of `ContentResult`.
+- `Content` string - full body/content HTML for static pages and detail pages when provided.
+- `CoverURL` string - static-page cover URL.
+- `Attachments` array of `ContentAttachment`.
+
+For static pages (`Type == "static-page"`) templates usually render `Content` and `Attachments` directly. Video/gallery methods below are for video and gallery content.
+
+Additional methods:
+
+- `GalleryInfo(galleryFormat? string)` -> `ContentGalleryInfo`.
+- `GalleryFormats()` -> array of strings.
+- `GalleryImages(galleryFormat? string)` -> array of `GalleryImageInfo`.
+- `VideoInfo(videoFormat? string)` -> `ContentVideoInfo`.
+- `VideoFormats()` -> array of strings.
+- `VideoUrl(videoFormat? string)` -> video file URL.
+- `VideoPoster(videoFormat? string)` -> poster URL.
+- `VideoTimeline(videoFormat? string)` -> `.vtt` timeline URL.
+- `VideoSize(videoFormat? string)` -> `Size`.
+- `MaxVideoSize()` -> largest available `Size`.
+- `Mp4VideoFormats()` -> array of MP4 format names.
+- `HlsMasterUrl()` -> HLS master playlist URL.
+
+### RelatedItem
+
+- `Message` string.
+- `Type` string: `"category"`, `"model"`, `"channel"` or empty for search query.
+- `Id` integer.
+- `Slug` string.
+- `Searches` integer.
+
+### ContentAttachment
+
+File attached to a static page.
+
+- `ID` integer.
+- `ContentID` integer.
+- `Key` string.
+- `Kind` string.
+- `FileName` string.
+- `MimeType` string.
+- `SizeBytes` integer.
+- `SourceServer` string.
+- `SourcePath` string.
+- `SourceURL` string.
+- `ThumbServer` string.
+- `ThumbFormats` object keyed by format name.
+- `VideoServer` string.
+- `VideoFormats` object keyed by format name.
+- `PosterServer` string.
+- `PosterPath` string.
+- `PosterURL` string.
+- `Width` integer.
+- `Height` integer.
+- `Duration` integer seconds.
+- `AltText` string.
+- `Caption` string.
+- `SortOrder` integer.
+- `IsCover` boolean.
+- `Status` string.
+- `ErrorMessage` string.
+- `CreatedAt` time.
+- `UpdatedAt` time.
+
+### TaxonomyResult
+
+- `Id` integer.
+- `Slug` string.
+- `Title` string.
+
+### ChannelShortResult
+
+- `Id` integer.
+- `Slug` string.
+- `Title` string.
+- `Url` string.
+- `Banner` string.
+
+### ContentDuration
+
+Duration in seconds.
+
+- `Format()` -> string in `mm:ss` format.
+
+### ContentResultUser
+
+- `Id` integer.
+- `Login` string.
+- `Name` string.
+
+### GalleryImageInfo
+
+- `ImageUrl` string.
+- `PreviewUrl` string.
+- `PreviewSize` `Size`.
+- `ImageSize` `Size`.
+
+### Size
+
+- `Width` integer.
+- `Height` integer.
+
+### ContentVideoInfo
+
+- `Name` string.
+- `Type` string: `"mp4"` or `"webm"`.
+- `Size` `Size`.
+- `VideoBitrate` integer bytes per second.
+- `AudioBitrate` integer bytes per second.
+- `PosterType` string: `"jpg"`, `"webp"`, `"png"`.
+- `TimelineType` string: `"jpg"`, `"webp"`, `"png"`.
+- `TimelineSize` `Size`.
+- `TimelineFrames` integer.
+- `Duration` float seconds.
+
+### VideoHotlinkInfo
+
+- `Size` `Size`.
+- `Link` string.
+- `Poster` string.
+
+### CategoryResults
+
+- `Total` integer.
+- `From` integer.
+- `To` integer.
+- `Page` integer.
+- `Pages` integer.
+- `Items` array of `CategoryResult`.
+
+### CategoryResult
+
+- `Id` integer.
+- `Slug` string.
+- `Title` string.
+- `TitleTranslated` boolean.
+- `OriginalTitle` string.
+- `Description` string.
+- `Tags` array of strings.
+- `Dated` time.
+- `CreatedAt` time.
+- `AliasCategoryId` integer.
+- `RotationStatus` string: `"casting"` or `"normal"`.
+- `Total` integer.
+- `Ctr` float.
+- `Views` integer.
+
+Methods:
+
+- `GetThumbFormat(formatName? string)` -> `ThumbFormat`.
+- `ThumbTemplate(formatName? string)` -> thumbnail template URL.
+- `Thumb(formatName? string)` -> thumbnail URL.
+- `HiresThumb(formatName? string)` -> high-resolution thumbnail URL.
+- `SelectedThumb(formatName? string)` -> selected thumbnail index.
+- `HasCustomField(fieldName string)` -> boolean.
+- `CustomField(fieldName string)` -> value or null.
+- `HasCustomTranslation(key string)` -> boolean.
+- `CustomTranslation(key string)` -> string.
+
+### ModelResults
+
+- `Total` integer.
+- `From` integer.
+- `To` integer.
+- `Page` integer.
+- `Pages` integer.
+- `Items` array of `ModelResult`.
+
+### ModelResult
+
+- `Id` integer.
+- `Slug` string.
+- `Title` string.
+- `TitleTranslated` boolean.
+- `OriginalTitle` string.
+- `Description` string.
+- `Tags` array of strings.
+- `Dated` time.
+- `CreatedAt` time.
+- `Total` integer.
+- `Views` integer.
+
+Methods:
+
+- `GetThumbFormat(formatName? string)` -> `ThumbFormat`.
+- `ThumbTemplate(formatName? string)` -> thumbnail template URL.
+- `Thumb(formatName? string)` -> thumbnail URL.
+- `HiresThumb(formatName? string)` -> high-resolution thumbnail URL.
+- `SelectedThumb(formatName? string)` -> selected thumbnail index.
+- `HasCustomField(fieldName string)` -> boolean.
+- `CustomField(fieldName string)` -> value or null.
+- `HasCustomTranslation(key string)` -> boolean.
+- `CustomTranslation(key string)` -> string.
+
+### ChannelResults
+
+- `Total` integer.
+- `From` integer.
+- `To` integer.
+- `Page` integer.
+- `Pages` integer.
+- `Items` array of `ChannelResult`.
+
+### ChannelResult
+
+- `Id` integer.
+- `Slug` string.
+- `Title` string.
+- `TitleTranslated` boolean.
+- `OriginalTitle` string.
+- `Description` string.
+- `Tags` array of strings.
+- `Url` string.
+- `Banner` string.
+- `Dated` time.
+- `CreatedAt` time.
+- `Total` integer.
+- `Views` integer.
+
+Methods:
+
+- `GetThumbFormat(formatName? string)` -> `ThumbFormat`.
+- `ThumbTemplate(formatName? string)` -> thumbnail template URL.
+- `Thumb(formatName? string)` -> thumbnail URL.
+- `HiresThumb(formatName? string)` -> high-resolution thumbnail URL.
+- `SelectedThumb(formatName? string)` -> selected thumbnail index.
+- `HasCustomField(fieldName string)` -> boolean.
+- `CustomField(fieldName string)` -> value or null.
+- `HasCustomTranslation(key string)` -> boolean.
+- `CustomTranslation(key string)` -> string.
+
+### TopSearch
+
+- `Message` string.
+- `Searches` integer.
+
+### Language
+
+- `Id` string language code, for example `"en"`, `"de"`, `"it"`.
+- `Name` string.
+- `Locale` string.
+- `Native` string.
+- `Direction` string: `"ltr"` or `"rtl"`.
+- `Country` string.
+
+### CountryGroup
+
+- `Id` integer.
+- `Name` string.
+- `Countries` array of strings.
+- `Ignore` boolean.
+
+### CustomData
+
+Map of custom field names to values for content items, categories, models, or channels.
+
+### CustomTranslations
+
+Map of translation keys to localized strings for content items, categories, models, or channels.

@@ -15,14 +15,17 @@ type tagNocacheNode struct {
 
 func (node *tagNocacheNode) Execute(_ *pongo2.ExecutionContext, writer pongo2.TemplateWriter) *pongo2.Error {
 	var err error
+	// Marker payloads are HMAC-signed (see dynamic-marker.go): InsertDynamic
+	// refuses to evaluate unsigned markers, so injected content can never
+	// forge executable dynamic blocks.
 	if node.inner_expression != "" {
-		_, err = writer.WriteString(fmt.Sprintf(`<data class="_dynamic" value="inner">%s</data>`, helpers.Base64([]byte(node.inner_expression))))
+		_, err = writer.WriteString(fmt.Sprintf(`<data class="_dynamic" value="inner">%s</data>`, SignDynamicPayload(helpers.Base64([]byte(node.inner_expression)))))
 		if err != nil {
 			return &pongo2.Error{Sender: "tag:dynamic", OrigError: err}
 		}
 	} else {
 
-		_, err = writer.WriteString(fmt.Sprintf(`<data class="_dynamic" value="short">%s</data>`, helpers.Base64([]byte(node.expression))))
+		_, err = writer.WriteString(fmt.Sprintf(`<data class="_dynamic" value="short">%s</data>`, SignDynamicPayload(helpers.Base64([]byte(node.expression)))))
 		if err != nil {
 			return &pongo2.Error{Sender: "tag:dynamic", OrigError: err}
 		}

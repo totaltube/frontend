@@ -4,16 +4,12 @@ import (
 	"fmt"
 	"log"
 	"math"
-	"net"
 	"net/http"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/dop251/goja"
-	"sersh.com/totaltube/frontend/geoip"
-	"sersh.com/totaltube/frontend/internal"
 	"sersh.com/totaltube/frontend/types"
 
 	"github.com/flosch/pongo2/v6"
@@ -98,110 +94,7 @@ func ParseCustomTemplate(name, path string, config *types.Config,
 		return
 	}
 	cacheTtl := time.Duration(v.ToInteger()) * time.Second
-	var addDynamicFunctions = func(ctx pongo2.Context) {
-		ctx["set_cookie"] = func(name string, value any, expire any) {
-			var expires = time.Now().Add(time.Minute * 60)
-			if e, ok := expire.(time.Time); ok {
-				expires = e
-			}
-			if e, ok := expire.(time.Duration); ok {
-				expires = time.Now().Add(e)
-			}
-			if e, ok := expire.(int64); ok {
-				expires = time.Now().Add(time.Hour * 24 * time.Duration(e))
-			}
-			if e, ok := expire.(int); ok {
-				expires = time.Now().Add(time.Hour * 24 * time.Duration(e))
-			}
-			var cookie = &http.Cookie{
-				Path:    "/",
-				Name:    name,
-				Value:   fmt.Sprintf("%v", value),
-				Expires: expires,
-			}
-			http.SetCookie(w, cookie)
-		}
-		headers := make(map[string]string)
-		for k := range r.Header {
-			headers[k] = r.Header.Get(k)
-		}
-		cookies := make(map[string]string)
-		for _, cookie := range r.Cookies() {
-			cookies[cookie.Name] = cookie.Value
-		}
-		ctx["cookies"] = cookies
-		ctx["headers"] = headers
-		ip := r.Context().Value(types.ContextKeyIp).(string)
-		ctx["ip"] = ip
-
-		ctx["country"] = func() string {
-			country, _ := geoip.Country(net.ParseIP(ip))
-			return country
-		}
-		ctx["country_group"] = func() types.CountryGroup {
-			return internal.DetectCountryGroup(net.ParseIP(ip))
-		}
-		ctx["redirect_to"] = func(params ...any) {
-			var url string
-			var code = http.StatusFound
-			if len(params) == 0 {
-				return
-			}
-			if len(params) >= 1 {
-				url = fmt.Sprintf("%v", params[0])
-			}
-			if len(params) >= 2 {
-				code1, _ := strconv.ParseInt(fmt.Sprintf("%v", params[1]), 10, 32)
-				code = int(code1)
-				if code < 300 || code > 399 {
-					code = http.StatusFound
-				}
-			}
-			http.Redirect(w, r, url, code)
-			if internal.Config.General.EnableAccessLog {
-				log.Println("Redirected ", code, url)
-			}
-		}
-		ctx["custom_send"] = func(params ...any) customSendRet {
-			if len(params) == 0 {
-				return customSendRet{code: http.StatusOK, data: []byte("")}
-			}
-			var data []byte
-			var code = http.StatusOK
-			var headers = make(map[string]string)
-			if len(params) >= 1 {
-				if data1, ok := params[0].([]byte); ok {
-					data = data1
-				} else {
-					data = fmt.Appendf(nil, "%v", params[0])
-				}
-			}
-			k := ""
-			v := ""
-			for i := 1; i < len(params); i += 2 {
-				if i+1 < len(params) {
-					k = fmt.Sprintf("%v", params[i])
-					v = fmt.Sprintf("%v", params[i+1])
-					if k == "status" {
-						code1, _ := strconv.ParseInt(v, 10, 32)
-						code = int(code1)
-						continue
-					}
-					headers[k] = v
-				}
-			}
-			// Вместо прямой записи, создаем ErrSendResponse и выбрасываем его как исключение Goja
-			var h http.Header
-			if len(headers) > 0 {
-				h = make(http.Header)
-				for k, v := range headers {
-					h.Set(k, v)
-				}
-			}
-			return customSendRet{data: data, headers: h, code: code}
-		}
-	}
-	addDynamicFunctions(customContext)
+	addRouteScriptFunctions(customContext, w, r)
 	// Adding custom functions to context
 	var addCustomFunctions = func(c pongo2.Context) {
 		c["add_header"] = func(name, value string) {
@@ -358,7 +251,7 @@ func ParseCustomTemplate(name, path string, config *types.Config,
 	if parsed, err = recreate(); err != nil {
 		return
 	}
-	addDynamicFunctions(ctx)
+	addRouteScriptFunctions(ctx, w, r)
 	parsed = InsertDynamic(parsed, path, ctx)
 	parsed = postHook(parsed, name, path, config, ctx, nocache)
 	return

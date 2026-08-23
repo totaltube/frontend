@@ -159,6 +159,9 @@ func generateContext(name string, sitePath string, customContext pongo2.Context)
 		"link": func(route string, args ...any) string {
 			mu.Lock()
 			defer mu.Unlock()
+			if route == "current" && is404Template(customContext) {
+				return currentRequestURI(customContext)
+			}
 			config, _ := customContext["config"].(*types.Config)
 			lang, _ := customContext["lang"].(*types.Language)
 			hostName, _ := customContext["host"].(string)

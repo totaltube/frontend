@@ -26,98 +26,157 @@ import (
 	"sersh.com/totaltube/frontend/types"
 )
 
-var Search = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-	path := r.Context().Value(types.ContextKeyPath).(string)
-	config := r.Context().Value(types.ContextKeyConfig).(*types.Config)
-	hostName := r.Context().Value(types.ContextKeyHostName).(string)
-	nocache, _ := strconv.ParseBool(r.URL.Query().Get(config.Params.Nocache))
+// SearchRequest carries every request-derived value the Search handler needs,
+// including the exact cache key. It is built by ParseSearchRequest — the single
+// source of truth shared by handlers.Search and the pre-PoW cached fast path,
+// so both always compute the same key for the same request.
+type SearchRequest struct {
+	Config          *types.Config
+	Path            string
+	HostName        string
+	LangId          string
+	Nocache         bool
+	Page            int64
+	SearchQuery     string
+	IsNatural       bool
+	ModelId         int64
+	ModelSlug       string
+	CategorySlug    string
+	CategoryId      int64
+	SortBy          string
+	SortByTimeframe string
+	ChannelId       int64
+	ChannelSlug     string
+	DurationFrom    int64
+	DurationTo      int64
+	Amount          int64
+	IsBot           bool
+	CacheKey        string
+}
 
-	langId := r.Context().Value(types.ContextKeyLang).(string)
-	page, _ := strconv.ParseInt(helpers.FirstNotEmpty(chi.URLParam(r, "page"), r.URL.Query().Get(config.Params.Page), "1"), 10, 16)
-	if page <= 0 {
-		page = 1
+// ParseSearchRequest extracts the search request parameters (query/query_base64/
+// query_htmlentities, page, language, filters, sort, IDs/slugs, isBot, amount,
+// CacheKeyQueryParams, nocache) and builds the exact HTML cache key.
+func ParseSearchRequest(r *http.Request) *SearchRequest {
+	req := &SearchRequest{
+		Config:   r.Context().Value(types.ContextKeyConfig).(*types.Config),
+		Path:     r.Context().Value(types.ContextKeyPath).(string),
+		HostName: r.Context().Value(types.ContextKeyHostName).(string),
+		LangId:   r.Context().Value(types.ContextKeyLang).(string),
+	}
+	config := req.Config
+	req.Nocache, _ = strconv.ParseBool(r.URL.Query().Get(config.Params.Nocache))
+	req.Page, _ = strconv.ParseInt(helpers.FirstNotEmpty(chi.URLParam(r, "page"), r.URL.Query().Get(config.Params.Page), "1"), 10, 16)
+	if req.Page <= 0 {
+		req.Page = 1
 	}
 	// Try path parameters first
-	searchQuery, _ := url.PathUnescape(strings.ReplaceAll(chi.URLParam(r, "query"), "+", "%20"))
-	if searchQuery == "" {
+	req.SearchQuery, _ = url.PathUnescape(strings.ReplaceAll(chi.URLParam(r, "query"), "+", "%20"))
+	if req.SearchQuery == "" {
 		// Try query_base64 from path
 		if queryBase64Path := chi.URLParam(r, "query_base64"); queryBase64Path != "" {
 			if decoded, err := base64.RawURLEncoding.DecodeString(queryBase64Path); err == nil {
-				searchQuery = string(decoded)
+				req.SearchQuery = string(decoded)
 			}
 		}
 	}
-	if searchQuery == "" {
+	if req.SearchQuery == "" {
 		// Try query_htmlentities from path
 		if queryHtmlEntitiesPath := chi.URLParam(r, "query_htmlentities"); queryHtmlEntitiesPath != "" {
 			if unescaped, err := url.PathUnescape(queryHtmlEntitiesPath); err == nil {
-				searchQuery = html.UnescapeString(unescaped)
+				req.SearchQuery = html.UnescapeString(unescaped)
 			} else {
-				searchQuery = html.UnescapeString(queryHtmlEntitiesPath)
+				req.SearchQuery = html.UnescapeString(queryHtmlEntitiesPath)
 			}
 		}
 	}
 	// If not found in path, try query parameters
-	if searchQuery == "" {
-		searchQuery = r.URL.Query().Get(config.Params.SearchQuery)
+	if req.SearchQuery == "" {
+		req.SearchQuery = r.URL.Query().Get(config.Params.SearchQuery)
 	}
-	searchQuery = strings.TrimSpace(strings.ReplaceAll(searchQuery, "  ", " "))
-	if searchQuery == "" {
-		Output404(w, r, "search query not set")
-		return
+	req.SearchQuery = strings.TrimSpace(strings.ReplaceAll(req.SearchQuery, "  ", " "))
+	req.IsNatural, _ = strconv.ParseBool(r.URL.Query().Get(config.Params.SearchNatural))
+	req.ModelId, _ = strconv.ParseInt(r.URL.Query().Get(config.Params.ModelId), 10, 64)
+	if req.ModelId > 0 && config.Routes.IdXorKey > 0 {
+		req.ModelId = req.ModelId ^ config.Routes.IdXorKey
 	}
-	isNatural, _ := strconv.ParseBool(r.URL.Query().Get(config.Params.SearchNatural))
-	modelId, _ := strconv.ParseInt(r.URL.Query().Get(config.Params.ModelId), 10, 64)
-	if modelId > 0 && config.Routes.IdXorKey > 0 {
-		modelId = modelId ^ config.Routes.IdXorKey
+	req.ModelSlug = r.URL.Query().Get(config.Params.ModelSlug)
+	req.CategorySlug = r.URL.Query().Get(config.Params.CategorySlug)
+	req.CategoryId, _ = strconv.ParseInt(r.URL.Query().Get(config.Params.CategoryId), 10, 64)
+	if req.CategoryId > 0 && config.Routes.IdXorKey > 0 {
+		req.CategoryId = req.CategoryId ^ config.Routes.IdXorKey
 	}
-	modelSlug := r.URL.Query().Get(config.Params.ModelSlug)
-	categorySlug := r.URL.Query().Get(config.Params.CategorySlug)
-	categoryId, _ := strconv.ParseInt(r.URL.Query().Get(config.Params.CategoryId), 10, 64)
-	if categoryId > 0 && config.Routes.IdXorKey > 0 {
-		categoryId = categoryId ^ config.Routes.IdXorKey
-	}
-	sortBy := r.URL.Query().Get(config.Params.SortBy)
-	sortByTimeframe := r.URL.Query().Get(config.Params.SortByViewsTimeframe)
-	switch sortBy {
+	req.SortBy = r.URL.Query().Get(config.Params.SortBy)
+	req.SortByTimeframe = r.URL.Query().Get(config.Params.SortByViewsTimeframe)
+	switch req.SortBy {
 	case config.Params.SortByDate:
-		sortBy = "dated"
+		req.SortBy = "dated"
 	case config.Params.SortByDuration:
-		sortBy = "duration"
+		req.SortBy = "duration"
 	case config.Params.SortByViews:
-		sortBy = "views"
+		req.SortBy = "views"
 	case config.Params.SortByRand:
-		sortBy = "rand"
+		req.SortBy = "rand"
 	default:
-		sortBy = ""
+		req.SortBy = ""
 	}
-	channelId, _ := strconv.ParseInt(r.URL.Query().Get(config.Params.ChannelId), 10, 64)
-	if channelId > 0 && config.Routes.IdXorKey > 0 {
-		channelId = channelId ^ config.Routes.IdXorKey
+	req.ChannelId, _ = strconv.ParseInt(r.URL.Query().Get(config.Params.ChannelId), 10, 64)
+	if req.ChannelId > 0 && config.Routes.IdXorKey > 0 {
+		req.ChannelId = req.ChannelId ^ config.Routes.IdXorKey
 	}
-	channelSlug := r.URL.Query().Get(config.Params.ChannelSlug)
-	durationFrom, _ := strconv.ParseInt(r.URL.Query().Get(config.Params.DurationGte), 10, 64)
-	durationTo, _ := strconv.ParseInt(r.URL.Query().Get(config.Params.DurationLt), 10, 64)
-	customContext := generateCustomContext(w, r, "search")
-	amount := config.General.SearchResultsPerPage
-	if amount == 0 {
-		amount = config.General.DefaultResultsPerPage
+	req.ChannelSlug = r.URL.Query().Get(config.Params.ChannelSlug)
+	req.DurationFrom, _ = strconv.ParseInt(r.URL.Query().Get(config.Params.DurationGte), 10, 64)
+	req.DurationTo, _ = strconv.ParseInt(r.URL.Query().Get(config.Params.DurationLt), 10, 64)
+	req.Amount = config.General.SearchResultsPerPage
+	if req.Amount == 0 {
+		req.Amount = config.General.DefaultResultsPerPage
 	}
-	isBot := internal.IsBot(r.Header.Get("User-Agent"))
-	cacheKey := fmt.Sprintf(
+	req.IsBot = internal.IsBot(r.Header.Get("User-Agent"))
+	req.CacheKey = fmt.Sprintf(
 		"%s:%s:%d:%s:%d:%d:%s:%d:%d:%d:%s:%s:%s:%t:%s:%t:%d",
-		hostName, langId, page, channelSlug, channelId,
-		modelId, modelSlug, durationFrom, durationTo,
-		categoryId, categorySlug, sortBy, searchQuery,
-		isNatural, sortByTimeframe, isBot, amount,
+		req.HostName, req.LangId, req.Page, req.ChannelSlug, req.ChannelId,
+		req.ModelId, req.ModelSlug, req.DurationFrom, req.DurationTo,
+		req.CategoryId, req.CategorySlug, req.SortBy, req.SearchQuery,
+		req.IsNatural, req.SortByTimeframe, req.IsBot, req.Amount,
 	)
 	for _, param := range config.General.CacheKeyQueryParams {
 		v := r.URL.Query().Get(param)
 		if v != "" {
-			cacheKey += fmt.Sprintf(":%s:%s", param, v)
+			req.CacheKey += fmt.Sprintf(":%s:%s", param, v)
 		}
 	}
-	cacheKey = "search:" + helpers.Md5Hash(cacheKey)
+	req.CacheKey = "search:" + helpers.Md5Hash(req.CacheKey)
+	return req
+}
+
+var Search = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	req := ParseSearchRequest(r)
+	if req.SearchQuery == "" {
+		Output404(w, r, "search query not set")
+		return
+	}
+	customContext := generateCustomContext(w, r, "search")
+	config := req.Config
+	path := req.Path
+	hostName := req.HostName
+	nocache := req.Nocache
+	langId := req.LangId
+	page := req.Page
+	searchQuery := req.SearchQuery
+	isNatural := req.IsNatural
+	modelId := req.ModelId
+	modelSlug := req.ModelSlug
+	categorySlug := req.CategorySlug
+	categoryId := req.CategoryId
+	sortBy := req.SortBy
+	sortByTimeframe := req.SortByTimeframe
+	channelId := req.ChannelId
+	channelSlug := req.ChannelSlug
+	durationFrom := req.DurationFrom
+	durationTo := req.DurationTo
+	amount := req.Amount
+	isBot := req.IsBot
+	cacheKey := req.CacheKey
 	ip := r.Context().Value(types.ContextKeyIp).(string)
 	groupId := internal.DetectCountryGroup(net.ParseIP(ip)).Id
 	var cacheTtl types.Duration

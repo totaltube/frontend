@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"net"
@@ -254,6 +255,7 @@ func generateCustomContext(_ http.ResponseWriter, r *http.Request, templateName 
 		"lang":            internal.GetLanguage(langId),
 		"ip":              ip,
 		"uri":             uri,
+		"request_uri":     r.URL.RequestURI(),
 		"user_agent":      userAgent,
 		"nocache":         nocache,
 		"languages":       internal.GetLanguages(config),
@@ -270,6 +272,9 @@ func generateCustomContext(_ http.ResponseWriter, r *http.Request, templateName 
 		"route":           route,
 		"country_group":   countryGroup,
 		"group_id":        countryGroup.Id,
+		"log": func(args ...any) {
+			log.Println(append([]any{"custom-js", hostName, langId, r.URL.RequestURI() + ":"}, args...)...)
+		},
 		"parse_ua": func(ua ...string) useragent.UserAgent {
 			if len(ua) > 0 {
 				return useragent.Parse(ua[0])
@@ -377,10 +382,27 @@ func Output404(w http.ResponseWriter, r *http.Request, errMessage string) {
 	} else {
 		log.Printf("404 %s %s ip=%s %s referer=%s: %s", hostName, langId, ip, r.RequestURI, r.Referer(), errMessage)
 	}
-	customContext := generateCustomContext(w, r, "404")
-	customContext["error"] = errMessage
-	cacheKey := fmt.Sprintf("404:%s:%s:%s", hostName, langId, helpers.Md5Hash(errMessage))
-	cacheTtl := time.Minute * 5
+	safeRequest := sanitize404Request(r)
+	customContext := generateCustomContext(w, safeRequest, "404")
+	customContext["error"] = "Page not found"
+	customContext["uri"] = "/"
+	customContext["request_uri"] = "/"
+	customContext["params"] = map[string]string{}
+	customContext["query"] = map[string]string{}
+	customContext["querystring"] = ""
+	customContext["canonical_query"] = url.Values{}
+	customContext["cookies"] = map[string]string{}
+	customContext["headers"] = map[string]string{"Host": r.Host}
+	customContext["ip"] = "127.0.0.1"
+	customContext["user_agent"] = ""
+	customContext["page"] = int64(1)
+	customContext["country_group"] = types.CountryGroup{}
+	customContext["group_id"] = int64(0)
+	cacheKey := fmt.Sprintf("404:%s:%s", hostName, langId)
+	cacheTtl := time.Duration(internal.Config.CacheTimeouts.NotFoundPage)
+	if cacheTtl <= 0 {
+		cacheTtl = time.Minute * 30
+	}
 	parsed, err := site.ParseTemplate("404", path, config, customContext, nocache, cacheKey, cacheTtl,
 		func() (pongo2.Context, error) {
 			ctx := pongo2.Context{}
@@ -391,6 +413,24 @@ func Output404(w http.ResponseWriter, r *http.Request, errMessage string) {
 	}
 	render.Status(r, 404)
 	render.HTML(w, r, string(parsed))
+}
+
+func sanitize404Request(r *http.Request) *http.Request {
+	ctx := context.WithValue(r.Context(), types.ContextKeyIp, "127.0.0.1")
+	safeRequest := r.Clone(ctx)
+	if r.URL != nil {
+		safeURL := *r.URL
+		safeURL.Path = "/"
+		safeURL.RawPath = ""
+		safeURL.RawQuery = ""
+		safeURL.ForceQuery = false
+		safeURL.Fragment = ""
+		safeRequest.URL = &safeURL
+	}
+	safeRequest.RequestURI = "/"
+	safeRequest.Header = http.Header{}
+	safeRequest.Host = r.Host
+	return safeRequest
 }
 
 func Output500(w http.ResponseWriter, r *http.Request, err error) {

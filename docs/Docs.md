@@ -1,8 +1,10 @@
 # Totaltube Frontend Documentation
 
 Glossary
+* [Template filters, tags and helper overview](#template-filters-tags-and-helper-overview)
 * [Server Configuration and Deployment](#server-configuration-and-deployment)
 * [Global Configuration](#global-configuration)
+* [Site translation file](#site-translation-file)
 * [Comments System](#comments-system)
 * [Command Line Interface](#command-line-interface)
 * [HTTPS Configuration](#https-configuration)
@@ -16,6 +18,18 @@ Glossary
 * [Types, used in site templates and custom functions](Types.md)
 * [Site javascript build system](#site-javascript-build-system)
 * [Site css build system](#site-css-build-system)
+
+## Template filters, tags and helper overview
+
+Available custom filters: `dump`, `splitUp`, `from`, `max`, `translate`, `thumb`, `thumb_template`, `boolean`, `string`, `htmlentities`, `base64_raw_url`.
+
+Available custom tags: `dynamic`, `fetch`, `link`, `canonical`, `alternates`, `alternate`, `sitemap_alternates`, `page_link`, `cdata`, `prevnext`, `sort`, `repeat`, `dilute`.
+
+### Template/global function families
+
+Templates provide compression/encoding/hash helpers (`flate`, `gzip`, `base64`, `base64_url`, `base64_raw_url`, `pack_json`, `unpack_json`, `md5`, `sha*`, `hmac_*`, `cloudflare_hmac`), formatting helpers (`time8601`, `duration8601`, `time_ago`, `format_duration`, `htmlentities`, `slugify`), i18n helpers (`translate`, `translate_title`, `translate_description`, `translate_query`), routing helpers (`link`), assets (`static`), pagination (`pagination`), parsing (`parse_iframe`), and content/API helpers documented below.
+
+Request-bound helpers such as `cookies`, `headers`, `ip`, `country()`, `country_group()`, `set_cookie()`, `redirect_to()`, and `custom_send()` are available when rendering a live request. Use them in dynamic or uncached contexts when response mutation matters.
 
 ## Server Configuration and Deployment
 
@@ -97,6 +111,96 @@ separate_comments_by_site = true # Keep comments separate per site
 admin_emails = ["admin@example.com"] # List of admin email addresses for comment moderation
 ```
 
+### Proof-of-Work (`require_pow`)
+
+Universal browser proof-of-work used from custom routes and prehooks via
+`require_pow({bits, ttl})`. There is **no automatic search gate** anymore —
+attach a prehook (or call `require_pow` from a custom route) when a page
+should roast bots.
+
+The solver page is **HTTP 403** (`Cache-Control: private,no-store`,
+`X-Robots-Tag: noindex,nofollow`). The browser still renders it, solves the
+PoW in a Web Worker (pure-JS SHA-256, leading-zero-bit difficulty) and comes
+back with a signed `_sp` proof. `/_sp_verify` (POST, per host) issues the
+proof; it has its own inflight pool and bypasses the global throttle.
+
+All settings live in the **global** `global-config.toml` under `[general]`.
+They are not per-site. A site only decides *whether* to call `require_pow`
+(prehook or custom route). Old `search_pow_*` keys are still read if the new
+`pow_*` key is missing.
+
+| key | default | what it is |
+|-----|---------|------------|
+| `pow_secret` | derived, see below | HMAC key for challenge/proof tokens. If unset: `search_pow_secret`, else HMAC of `[frontend] secret_key`, else HMAC of `api_secret`. If all of those are empty, `require_pow` does nothing (fail-open). You normally **do not set this**. |
+| `pow_difficulty` | `21` | Default leading-zero bits when JS calls `require_pow()` without `bits`. Clamped to `[8..28]`. `21` ≈ 0.7–0.9s desktop JS; `25` is several seconds. JS `bits` always wins over this default. |
+| `pow_challenge_ttl` | `"2 minutes"` | How long the unsolved challenge token is valid (time to finish the solver page). |
+| `pow_proof_ttl` | `"5 minutes"` | Replay window of a solved proof when JS passes a positive `ttl`. Bound to host+path+query+session. `require_pow({ttl: 0})` ignores this and uses a ~90s one-shot floor so the redirect-back can complete. |
+| `pow_challenge_max_inflight` | `0` | Max concurrent solver-page generations. Extra requests get `429` + `Retry-After` (no backlog). `0` = unlimited. |
+| `pow_verify_max_inflight` | `0` | Max concurrent `POST /_sp_verify` solves. Same `429` behavior. `0` = unlimited. |
+
+```toml
+[general]
+# optional; leave unset to derive from secret_key / api_secret
+# pow_secret = "..."
+# pow_difficulty = 21
+# pow_challenge_ttl = "2 minutes"
+# pow_proof_ttl = "5 minutes"
+# pow_challenge_max_inflight = 0
+# pow_verify_max_inflight = 0
+```
+
+Typical search prehook (`extensions/prehook-search.js`) — roast every query
+that has no Referer; SE bots and referred visitors pass:
+
+```javascript
+function render() {
+    if (typeof require_pow !== "function") return
+    if ((headers["Referer"] || headers["referer"] || "") !== "") return
+    if (typeof is_se_bot === "function" && is_se_bot()) return
+    var pending = require_pow({bits: 21, ttl: 0})
+    if (pending) return pending // 403 solver; do not fall through
+}
+```
+
+## Site translation file
+
+Each site can have an optional `config-translations.toml` file next to its `config.toml`. This file stores site-specific translations for strings used by `translate()`, `translate_title()`, `translate_description()`, `translate_query()`, and the `translate` filter.
+
+Recommended format:
+
+```toml
+[translations.ru]
+"Categories" = "Категории"
+"Search" = "Поиск"
+
+[translations.de]
+"Categories" = "Kategorien"
+"Search" = "Suche"
+```
+
+Rules:
+
+- Language sections use `[translations.<language_code>]`, for example `[translations.ru]` or `[translations.zh-Hans]`.
+- Keys are original strings from templates or custom JavaScript calls.
+- Values are translated strings for that language.
+- The file is merged with translations from `config.toml`; site-specific entries from `config-translations.toml` can add or override translations for the same language/string.
+- The `translate` command reads this file, fills missing strings, normalizes language key casing, removes orphaned strings that are no longer used, and saves the file in `[translations.<language_code>]` format.
+- In development/watch mode, changes to `config-translations.toml` are picked up like changes to `config.toml`.
+
+Template example:
+
+```django
+<h1>{{ translate("Categories") }}</h1>
+```
+
+Custom JavaScript example:
+
+```javascript
+function pageTitle() {
+  return translate("Search")
+}
+```
+
 ### Comments System
 
 The comments system supports user comments on content items with the following features:
@@ -122,25 +226,24 @@ The comments system supports user comments on content items with the following f
 
 ### Host routing behavior
 
-Frontend selects site config by request `Host` header (matched against directories inside `sites_path`).
+Frontend selects site config by normalized request `Host` header. Hosts can come from site directory names, site aliases and language domain settings.
 
-- If there are no sites on disk, or request host doesn't match any site directory, frontend returns **HTTP 404**.
-- There is **no default/fallback site**.
+- If there are no sites on disk, or request host doesn't match any configured site host, alias, or language domain, frontend returns **HTTP 404**.
+- `localhost` can use `default_domain` or first available host as a local-development fallback.
+- Dedicated language domains use clean URLs without language prefix.
 
 ## Command Line Interface
 Totaltube Frontend supports the following commands:
 ```
-start       - start the server
-stop        - stop the server
-install     - install as a service
-uninstall   - remove service
-version     - show version information
-help        - show help information
+start         - start the server
+install       - install as a service
+backup        - reserved backup command; currently does nothing
+translate     - run translation workflow
+cleanup-sites - cleanup sites data
 ```
 Options:
 ```
 -c, --config FILE   - path to config file (default: global-config.toml)
--d, --debug         - enable debug mode
 ```
 ## HTTPS Configuration
 
@@ -323,6 +426,29 @@ The following global variables and functions are available within `cacheKey()`, 
     *   `data`: The main data to send (string or byte array).
     *   `status` (optional): The HTTP status code (defaults to `200`).
     *   `key1, value1, ...` (optional): Key-value pairs for additional HTTP headers (e.g., `'Content-Type', 'application/json'`).
+*   **`require_pow(options)`**: A universal proof-of-work gate for custom routes and prehooks. Returns `nil` when the request already carries a valid proof for the current URL; otherwise returns a `custom_send` payload (**HTTP 403**, `Cache-Control: private,no-store`, `X-Robots-Tag: noindex,nofollow`, solver HTML) which **must be returned from `render()`** so the client solves it first. Intended for dynamic routes / prehooks only (`cacheTtl = 0`).
+    ```javascript
+    function render() {
+        // challenge only visitors without the marker cookie
+        if (typeof cookies["visitor"] === "undefined") {
+            var pending = require_pow({bits: 24, ttl: 0})
+            if (pending) return pending
+        }
+        return "OK"
+    }
+    ```
+    *   `bits`: PoW difficulty, clamped to `[8..28]`; higher means a slower solve. Defaults to `21` when missing.
+    *   `ttl`: seconds the proof stays valid; `0` (default) limits the proof to the current click (a short floor window covers the solve round-trip). After solving, the browser is redirected back to the same URL with a signed one-time proof parameter.
+    *   Signing key is `pow_secret` (alias `search_pow_secret`). If both are empty it is derived from `[frontend] secret_key`, then `api_secret`. Only if those are empty too does the gate fail open.
+*   **`log(...args)`**: A function for writing debug messages to the server log. Useful for troubleshooting custom route logic. Each call produces a log line prefixed with `custom-js`, hostname, language id, and current request URI. Accepts any number of arguments of any type (they will be printed via `fmt.Sprintln`).
+    ```javascript
+    function render() {
+        log("render start", "host", host, "lang", lang.Id, "params", JSON.stringify(params))
+        const data = fetch("https://api.example.com/data").Json()
+        log("fetch result", JSON.stringify(data))
+        return data
+    }
+    ```
 *   **Functions from `extensions/function-*.js`**: All functions defined in `extensions/function-{function_name}.js` files are also available in the global context.
 
 ### Examples of `custom routes` usage
@@ -591,6 +717,37 @@ Template names:
 For custom routes you can create `custom-{route_name}.twig` files.
 We recommend to place some other template files, which can contains some common macros, in separate directory `common`. You can include templates and macros from this directory.
 
+## Pre-hooks (`extensions/prehook-*.js`) {#prehooks}
+
+A prehook runs **before** the normal route handler (and therefore before the page cache). It has the same JavaScript helpers as a custom route (`require_pow`, `is_se_bot`, `cookies`, `headers`, `fetch`, `cache`, `redirect`, `custom_send`, `add_header`, `set_cookie`, `trade_gate`, site `function-*.js` files) but **no template and no cache**.
+
+File naming:
+
+* `extensions/prehook-content_item.js` is attached to the `content_item` route.
+* Optional `routes()` attaches one file to several routes:
+
+```javascript
+function routes() { return ["content_item", "category", "model"] }
+
+function render() {
+    var pending = require_pow({bits: 25, ttl: 0})
+    if (pending) return pending // 403 solver page; do not fall through
+    // return nothing / false / null — continue to the normal handler
+}
+```
+
+`render()` contract:
+
+* `undefined` / `null` / `false` / no return — pass through to the handler.
+* string / bytes — send as the response body (status 200 unless you also used `custom_send`).
+* `custom_send(body, "status", 403, "Header", "value")` — full control of status and headers.
+* `redirect(url, code)` / JSON object / array — same as a custom route.
+* `return ""` after `add_header("X-Accel-Redirect", ...)` is a stop, not a pass-through.
+
+A broken script or a missing file fails open (the page still renders). Search is **not** auto-gated — put `prehook-search.js` if you want PoW on queries. Internal endpoints (`/_sp_verify`, static files, `/c`, sitemap, robots) are not wrapped.
+
+Standard route names: `content_item`, `category`, `top_categories`, `top_content`, `model`, `channel`, `new`, `long`, `popular`, `models`, `static_page`, `static_pages`, `search`, `fake_player`, `video_embed`, `dmca`, plus any custom route name.
+
 ## Available special tags in templates
 
 Among standard [django template tags](https://django.readthedocs.io/en/1.7.x/topics/templates.html#tags) Totaltube frontend templates can have special tags: 
@@ -745,7 +902,7 @@ Examples of `link` tag:
 ```
 
 #### `{% sort %}`
-this tag is used to sort arrays of [categories](Types.md#categoryresult), [models](Types.md#modelresult) and [channels](Types.md#channelresult) by title or total content. First argument is what to sort, and another one can be `type` - type of sort - `"title"` or `"total"`. Example:
+this tag is used to sort arrays of [categories](Types.md#categoryresult), [models](Types.md#modelresult) and [channels](Types.md#channelresult) by title or total content. First argument is what to sort, and another one can be `type` - type of sort - `"title"`, `"total"`, `"total_asc"` or `"total_desc"`. Example:
 ```django
 {% fetch "categories", amount = 200, page = 1, sort = "popular", cache = 300 %}
 {% sort categories.Items, type = "title" %}
@@ -821,6 +978,9 @@ this tag outputs link to current route with another page parameter for paginatio
  <a href="{% page_link 2 %}">Link to page 2</a>
 ```
 
+#### `{% cdata %}...{% endcdata %}`
+this tag wraps content into a CDATA block. Use it in XML templates when raw text can contain characters that would otherwise break XML.
+
 #### `{% repeat %}`
 this tag generates array with same value with given size and saves it as variable of given name. Example:
 ```django
@@ -867,6 +1027,8 @@ Also, special case is to use `include` keyword, followed by string with template
 {# this will insert contents of template custom-dynamic-insert.twig evaluated on each request #}
 {% dynamic include "custom-dynamic-insert.twig" %}
 ```
+
+Internally the tag stores its expression in the cached HTML as `<data class="_dynamic" value="short|inner">signature:base64</data>`. The signature is an HMAC of the payload under the frontend secret; on every request `InsertDynamic` verifies it and silently drops unsigned or forged markers. Hand-written or legacy unsigned `_dynamic` markers are therefore no longer executed — always use the `{% dynamic %}` tag (or `site.SignDynamicPayload` for custom tooling).
 
 ## Functions, available in templates and custom functions.
 
@@ -938,10 +1100,10 @@ It's deferred translate, so if the text is not translated yet, it will show untr
 ```
 * `parse_iframe` - parses code with iframe and returns object with fields Src (iframe src), Width (iframe width) and Height (iframe height)
 * `set_cookie` - function will set cookie. First param is the name of cookie, second - value, third - expire as time or duration. This function is useful only in dynamic context (no cache), so it must be used in macro or in custom function in conclusion with `{% dynamic %}` tag.
-* `set_var` - takes variable name and value and saves it in current context, so it can be used later in another custom function or in template. Example: `set_var("var_name", "var_value")`
-* `get_var` - returns value of variable, saved with `set_var` function. Example: `{{ get_var("var_name") }}`
+* `set_var` - takes variable name and value and saves it in current request context, so it can be used later in another custom function or in template. Example: `set_var("var_name", "var_value")`
+* `get_var` - returns value saved with `set_var` function. Example: `{{ get_var("var_name") }}`
 * `get_content` - function to get content. It accepts variable amount of params as pairs where first is param name and second is param value. Possible param names are
-`"lang"`, `"page"`, `"amount"`, `"category_id"`, `"category_slug"`, `"channel_id"`, `"model_id"`, `"channel_slug"`, `"model_slug"`, `"related_message"`, `"sort"`, `"timeframe"`, `"tag"`, `"duration_gte"`, `"duration_lt"`, `"search_query"`. The meaning of params is the same as in `{% fetch "content" %}` tag. Example: 
+`"lang"`, `"page"`, `"amount"`, `"category_id"`, `"category_slug"`, `"channel_id"`, `"channel_slug"`, `"model_id"`, `"model_slug"`, `"related_message"`, `"sort"`, `"timeframe"`, `"tag"`, `"duration_gte"`, `"duration_lt"`, `"search_query"`. The meaning of params is the same as in `{% fetch "content" %}` tag. Example:
 ```django
 {# get some random content #}
 {% set content = get_content("sort", "rand1", "amount", 10) %}
@@ -949,36 +1111,36 @@ It's deferred translate, so if the text is not translated yet, it will show untr
 ...
 {% endfor %}
 ```
-* `get_top_content` - function to get top content sorted by CTR. It accepts variable amount of params as pairs where first is param name and second is param value. Possible param names are `"lang"` and `"page"`. The meaning of params is the same as in `{% fetch "content" %}` tag. Result is of type [ContentResults](Types.md#contentresults).
-* `get_top_categories` - function to get top categories sorted by CTR. It accepts variable amount of params as pairs where first is param name and second is param value. Possible param names are `"lang"` and `"page"`. The meaning of params is the same as in `{% fetch "categories", sort = "popular" %}`. Result is of type [CategoryResults](Types.md#categoryresults)
-* `get_content_item` - function to get content item information from Totaltube "minion" API. It accepts variable amount of params as pairs where first is param name and second is param value. Possible param names are:
+* `get_top_content` - function to get top content sorted by CTR. It accepts variable amount of params as pairs where first is param name and second is param value. Common params are `"lang"` and `"page"`. Result is of type [ContentResults](Types.md#contentresults).
+* `get_top_categories` - function to get top categories sorted by CTR. It accepts variable amount of params as pairs where first is param name and second is param value. Common params are `"lang"` and `"page"`. Result is of type [CategoryResults](Types.md#categoryresults).
+* `get_content_item` - function to get one content item. It accepts variable amount of params as pairs where first is param name and second is param value. Possible param names are:
   * `"lang"` - language of content item, defaults to current page language.
-  * `"id"` - id of content (either `id` or `slug` is required)
-  * `"slug"` - slug of content (either `id` or `slug` is required)
-  * `"related_amount"` - amount of related content to get
-  * `"orfl"` - means "Omit related for link ". If set to true and content is of type `"video-link"`, the related content will not be fetched.
-  The result is of type [ContentItemResult](Types.md#contentitemresult)
-* `get_static_page` - function to get one static page from Totaltube "minion" API. It accepts variable amount of params as pairs where first is param name and second is param value. Possible param names are:
+  * `"id"` - id of content. Either `id` or `slug` is required.
+  * `"slug"` - slug of content. Either `id` or `slug` is required.
+  * `"related_amount"` - amount of related content to get.
+  * `"orfl"` - omit related content for `"video-link"` items.
+  * `"group_id"` - country group id override.
+  * `"cache"` - cache timeout in human-readable format, for example `"10 minutes"`.
+  The result is of type [ContentItemResult](Types.md#contentitemresult).
+* `get_static_page` - function to get one static page. It accepts variable amount of params as pairs where first is param name and second is param value. Possible param names are:
   * `"lang"` - language of static page, defaults to current page language.
-  * `"id"` - id of static page (either `id` or `slug` is required)
-  * `"slug"` - slug of static page (either `id` or `slug` is required)
+  * `"id"` - id of static page. Either `id` or `slug` is required.
+  * `"slug"` - slug of static page. Either `id` or `slug` is required.
   * `"group_id"` - country group id override.
   * `"cache"` - cache timeout in seconds.
   The result is of type [ContentItemResult](Types.md#contentitemresult) with `Type == "static-page"`.
-* `get_static_pages` - function to get a paginated list of static pages. It accepts variable amount of params as pairs where first is param name and second is param value. Possible param names are `"lang"`, `"page"`, `"amount"`, `"sort"`, `"timeframe"`, `"search_query"` and `"group_id"`. The result is of type [ContentResults](Types.md#contentresults).
-* `get_models_list` - function to get models list. It accepts variable amount of params as pairs where first is param name and second is param value. Possible param names are `"lang"`, `"page"`, `"amount"`, `"sort"` (can be `"title"`, `"total"`, `"popular"`), `"search_query"` (to search model by chars in the name). The result is of type [ModelResults](Types.md#modelresults)
-* `get_categories_list` - function to get categories list. It accepts variable amount of params as pairs where first is param name and second is param value. Possible param names are `"lang"`, `"page"`, `"amount"`, `"sort"` (can be `"title"`, `"total"`, `"popular"`). The result is of type [CategoryResults](Types.md#categoryresults).
-* `get_channels_list` - function to get channels list. It accepts variable amount of params as pairs where first is param name and second is param value. Possible param names are `"lang"`, `"page"`, `"amount"`, `"sort"` (can be `"title"`, `"total"`, `"popular"`). The result is of type [ChannelResults](Types.md#channelresults)
-* `get_category_top` - function to get top content in category. It accepts variable amount of params as pairs where first is param name and second is param value. Possible param names are:
-* `get_top_searches` - function to get top searches. It accepts variable amount of params as pairs where first is param name and second is param value. Possible param names are `"lang"` and `"amount"`. The result is array of [TopSearch](Types.md#topsearch)
-* `get_random_searches` - function to get random searches. It accepts variable amount of params as pairs where first is param name and second is param value. Possible param names are `"lang"`, `"amount"` and `"min_searches"`. The result is array of [TopSearch](Types.md#topsearch)
-  * `lang` - language of content items, defaults to current page language.
-  * `page` - for pagination from 1, default 1.
-  * `category_id` - category numeric id for which to get the top. Either `category_id` or `category_slug` is required.
-  * `category_slug` - category slug for which to get the top. Either `category_id` or `category_slug` is required.
-  The result is of type [ContentResults](Types.md#contentresults)
-* `add_random_content` function to add random content to fetched content items. First argument is array of [content items](Types.md#contentresult) and the second is amount of items required in final result. Second argument can be omitted to use default amount for category layout. Result is array of [ContentResult](Types.md#contentresult).
-* `merge` - function to merge two arrays into one by appending second array to the first. The result is the merged array.
+* `get_static_pages` - function to get a paginated list of static pages. Possible params are `"lang"`, `"page"`, `"amount"`, `"sort"`, `"timeframe"`, `"search_query"` and `"group_id"`. Result is of type [ContentResults](Types.md#contentresults).
+* `get_models_list` - function to get models list. Possible params are `"lang"`, `"page"`, `"amount"`, `"sort"` (`"title"`, `"total"`, `"popular"`) and `"search_query"`. Result is of type [ModelResults](Types.md#modelresults).
+* `get_categories_list` - function to get categories list. Possible params are `"lang"`, `"page"`, `"amount"`, and `"sort"` (`"title"`, `"total"`, `"popular"`). Result is of type [CategoryResults](Types.md#categoryresults).
+* `get_channels_list` - function to get channels list. Possible params are `"lang"`, `"page"`, `"amount"`, and `"sort"` (`"title"`, `"total"`, `"popular"`). Result is of type [ChannelResults](Types.md#channelresults).
+* `get_category_top` - function to get top content in category. Possible params are `"lang"`, `"page"`, `"category_id"` and `"category_slug"`. Either `category_id` or `category_slug` is required. Result is of type [ContentResults](Types.md#contentresults).
+* `get_category` - function to get category info. Common params are `"lang"`, `"id"` and `"slug"`.
+* `get_model` - function to get model info. Common params are `"lang"`, `"id"` and `"slug"`.
+* `get_top_searches` - function to get top searches. Possible params are `"lang"` and `"amount"`. Result is array of [TopSearch](Types.md#topsearch).
+* `get_random_searches` - function to get random searches. Possible params are `"lang"`, `"amount"` and `"min_searches"`. Result is array of [TopSearch](Types.md#topsearch).
+* `xor_id` - returns ID xor-transformed with configured route xor key, if the key is enabled.
+* `add_random_content` - function to add random content to fetched content items. First argument is array of [content items](Types.md#contentresult), second argument is desired final amount. Result is array of [ContentResult](Types.md#contentresult).
+* `merge` - function to merge two arrays into one by appending second array to the first.
 * `link` - function to get URL to some site page or to any external page with passed params. Same as [`{% link %}`](#-link-) tag. First argument is the route name or any external URL. All other parameters - is pairs of key/value for route params and querystring params. Absolutely the same as with [`{% link %}`](#-link-) tag. And special params are `out` as `true` - to generate link to count ctr, `with_trade` as `true` to generate link to trade with redirection to desired page and `full_url` as `true` to generate full absolute url. Examples of using `link`:
 ```javascript
 const url = link("content", 
@@ -1033,6 +1195,7 @@ if (ua.Mobile) {
 * `country_group_id` - holds the country group id of current surder. Useful only with `{% dynamic %}` tag.
 * `global_config` - global configuration options (in root `global-config.toml`). Field names are the same as in `config.toml`, but CamelCased.
 * `route` - current route value
+* `log(...args)` - function for writing debug messages to server log. Produces a log line prefixed with `custom-js`, hostname, language id, and current request URI. Example: `{{ log("template rendered", lang.Id) }}`
 
 ## Special variables, available in different template files.
 
@@ -1091,8 +1254,8 @@ In some template files there are additional variables available.
 ## Custom functions
 You can write custom functions in javascript, which will be available in template files. Custom functions need to be located in 
 `extensions/function-{function_name}.js` files. Example site has already some custom functions to inspect. In custom function you can use any functions and variables above, which available in template files. And also some other:
-* `faker` - this variable is the instance of [gofaker](https://github.com/brianvoe/gofakeit) and contains 
-these [methods](https://pkg.go.dev/github.com/brianvoe/gofakeit). It is useful if you need to make some stub for development environment. 
+* `faker` - this variable is the instance of faker library and contains helper methods for generating stub values in development environment.
+* `log(...args)` - writes a debug message to the server log. Each call produces a log line prefixed with `custom-js`, hostname, language id, and current request URI. Accepts any number of arguments of any type. Example: `log("myFunc called with", arg1, arg2)`
 * `cache(cacheKey string, timeout string, recreate func())` - this function can be used to fetch some string content with caching. Function accepts 3 parameters. First is the cache key (string), 
 second - timeout duration in human readable format like `"1 hour"`, third is the function which will do cache recreating, this function must return string. 
 * `fetch(url string)` - this function can be used to fetch data from any URL. It has chaining style. `fetch()` initializes with URL of your choice as first argument and 
@@ -1142,5 +1305,4 @@ Now you can install any new package from [NPM js](https://www.npmjs.com/) with c
 
 For building css for site, we use [Sass](https://sass-lang.com/documentation/). Sass is a stylesheet language that’s compiled to CSS. It allows you to use variables, nested rules, mixins, functions, and more, all with a fully CSS-compatible syntax. Sass helps keep large stylesheets well-organized and makes it easy to share design within and across projects. 
 
-All sass files are located in `scss` folder. Entry `scss` files are configured in [Site Configuration](#site-configuration). The result built `css` file with same name as entry file will be copied to `public` folder or to the [configured](#site-configuration) destination. Css will be built on each change of any `.scss` files. Errors, like with js building, will be in standard output for dev mode on `windows` and in standard logging system in production mode on `linux`. The building is very fast and takes tens of milliseconds.
 All sass files are located in `scss` folder. Entry `scss` files are configured in [Site Configuration](#site-configuration). The result built `css` file with same name as entry file will be copied to `public` folder or to the [configured](#site-configuration) destination. Css will be built on each change of any `.scss` files. Errors, like with js building, will be in standard output for dev mode on `windows` and in standard logging system in production mode on `linux`. The building is very fast and takes tens of milliseconds.

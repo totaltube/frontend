@@ -28,11 +28,17 @@ func fixPageAndIdRoute(route string) string {
 	return res
 }
 
-func redirectToLanguageDomain(w http.ResponseWriter, r *http.Request, target *internal.LanguageDomainTarget, status int, hostName, reason string) {
-	if target == nil {
-		return
+func languageDomainRedirectPath(r *http.Request, target *internal.LanguageDomainTarget, stripLangPrefix string) string {
+	requestPath := r.URL.Path
+	if stripLangPrefix != "" {
+		prefix := "/" + strings.Trim(stripLangPrefix, "/")
+		if requestPath == prefix || requestPath == prefix+"/" {
+			requestPath = "/"
+		} else if strings.HasPrefix(requestPath, prefix+"/") {
+			requestPath = strings.TrimPrefix(requestPath, prefix)
+		}
 	}
-	redirectPath := path.Join(target.Path, strings.TrimPrefix(r.URL.Path, "/"))
+	redirectPath := path.Join(target.Path, strings.TrimPrefix(requestPath, "/"))
 	if redirectPath == "" || redirectPath == "." {
 		redirectPath = target.Path
 	}
@@ -45,6 +51,18 @@ func redirectToLanguageDomain(w http.ResponseWriter, r *http.Request, target *in
 	if r.URL.RawQuery != "" {
 		redirectPath += "?" + r.URL.RawQuery
 	}
+	return redirectPath
+}
+
+func redirectToLanguageDomain(w http.ResponseWriter, r *http.Request, target *internal.LanguageDomainTarget, status int, hostName, reason string) {
+	redirectToLanguageDomainWithPath(w, r, target, status, hostName, reason, "")
+}
+
+func redirectToLanguageDomainWithPath(w http.ResponseWriter, r *http.Request, target *internal.LanguageDomainTarget, status int, hostName, reason, stripLangPrefix string) {
+	if target == nil {
+		return
+	}
+	redirectPath := languageDomainRedirectPath(r, target, stripLangPrefix)
 	location := target.Scheme + target.Host + redirectPath
 	http.Redirect(w, r, location, status)
 	if internal.Config.General.EnableAccessLog {
@@ -83,15 +101,15 @@ func HandleLanguageDomainRedirect(w http.ResponseWriter, r *http.Request, siteCo
 	return true
 }
 
-// LangHandlers Function creates language routes like /ru/someroute, /en/someroute etc.
-func LangHandlers(hr *chi.Mux, route string, siteConfig *types.Config, handler http.Handler) {
-	allLanguages := internal.GetLanguages(nil)
-	languages := internal.GetLanguages(siteConfig)
-	var langMap = make(map[string]struct{})
-	for _, l := range languages {
-		langMap[l.Id] = struct{}{}
+func configFromRequest(r *http.Request, fallback *types.Config) *types.Config {
+	if config, ok := r.Context().Value(types.ContextKeyConfig).(*types.Config); ok && config != nil {
+		return config
 	}
-	var langTemplate = siteConfig.Routes.LanguageTemplate
+	return fallback
+}
+
+func languageTemplateForRoute(route string, siteConfig *types.Config) string {
+	langTemplate := siteConfig.Routes.LanguageTemplate
 	for k, v := range siteConfig.Routes.Custom {
 		if v == route {
 			if langTemplateCustom, ok := siteConfig.Routes.Custom[k+"_multilang"]; ok {
@@ -100,6 +118,33 @@ func LangHandlers(hr *chi.Mux, route string, siteConfig *types.Config, handler h
 			break
 		}
 	}
+	return langTemplate
+}
+
+// LangHandlers Function creates language routes like /ru/someroute, /en/someroute etc.
+// The final dispatch wrapper is BadBotMiddleware, applied exactly once.
+func LangHandlers(hr *chi.Mux, route string, siteConfig *types.Config, handler http.Handler) {
+	LangHandlersWithWrapper(hr, route, siteConfig, handler, middlewares.BadBotMiddleware)
+}
+
+// LangHandlersWithWrapper is LangHandlers with an injectable final dispatch
+// wrapper. The wrapper is applied exactly once, AFTER the language context is
+// resolved — redirect-only paths (dedicated domain, unsupported language,
+// x-default) return before it. The default wrapper is BadBotMiddleware; gated
+// search routes pass a composed wrapper such as gate -> BadBot -> handler, so
+// the gate's verified-SE exemption and cached-search fast path run before the
+// broad BadBot rejection, matching the plain/dedicated route order.
+func LangHandlersWithWrapper(hr *chi.Mux, route string, siteConfig *types.Config, handler http.Handler, wrap func(http.Handler) http.Handler) {
+	allLanguages := internal.GetLanguages(nil)
+	languages := internal.GetLanguages(siteConfig)
+	var langMap = make(map[string]struct{})
+	for _, l := range languages {
+		langMap[l.Id] = struct{}{}
+	}
+	var langTemplate = languageTemplateForRoute(route, siteConfig)
+	// Final dispatch handler: the wrapper applied exactly once, after all
+	// redirect-only paths returned above/below.
+	finalHandler := wrap(handler)
 	for _, l := range allLanguages {
 		langId := l.Id
 		var preparedRoute string
@@ -113,47 +158,52 @@ func LangHandlers(hr *chi.Mux, route string, siteConfig *types.Config, handler h
 			preparedRoute = strings.TrimSuffix(preparedRoute, "/")
 		}
 		hr.Handle(fixPageAndIdRoute(preparedRoute), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			config := configFromRequest(r, siteConfig)
+			requestLangId := langId
+			requestLangTemplate := languageTemplateForRoute(route, config)
 			currentHost := internal.NormalizeHost(r.Host)
 
 			// Fix for Dedicated Domains falling back to Main Router...
-			if langId == siteConfig.General.DefaultLanguage {
-				if dedicatedLang := internal.GetLanguageForDomain(currentHost, siteConfig); dedicatedLang != "" && dedicatedLang != langId {
+			if requestLangId == config.General.DefaultLanguage {
+				if dedicatedLang := internal.GetLanguageForDomain(currentHost, config); dedicatedLang != "" && dedicatedLang != requestLangId {
 					// Verify it is indeed dedicated (GetLanguageForDomain implies strict configuration)
-					if d, ok := siteConfig.LanguageDomains[dedicatedLang]; ok {
+					if d, ok := config.LanguageDomains[dedicatedLang]; ok {
 						if target, ok := internal.ParseLanguageDomainTarget(d); ok && target.IsDedicated && target.NormalizedHost == currentHost {
 							// Switch to the dedicated language
-							langId = dedicatedLang
+							requestLangId = dedicatedLang
 						}
 					}
 				}
 			}
 
 			// Check if we need to redirect to the correct domain for this language
-			if d, ok := siteConfig.LanguageDomains[langId]; ok && d != "" {
-				targetHost := internal.NormalizeHost(d)
-				if targetHost != currentHost {
+			if d, ok := config.LanguageDomains[requestLangId]; ok && d != "" {
+				if target, ok := internal.ParseLanguageDomainTarget(d); ok && target.NormalizedHost != currentHost {
+					if target.IsDedicated {
+						redirectToLanguageDomainWithPath(w, r, target, http.StatusMovedPermanently, currentHost, "Dedicated language domain", requestLangId)
+						return
+					}
 					// Current domain is not configured for this language, redirect
-					scheme := "https://"
 					redirectPath := r.URL.Path
 					if r.URL.RawQuery != "" {
 						redirectPath += "?" + r.URL.RawQuery
 					}
-					http.Redirect(w, r, scheme+targetHost+redirectPath, http.StatusMovedPermanently)
+					http.Redirect(w, r, target.Scheme+target.Host+redirectPath, http.StatusMovedPermanently)
 					return
 				}
 			}
 			// Проверяем, входит ли язык в список поддерживаемых
-			_, isLanguageSupported := langMap[langId]
+			_, isLanguageSupported := langMap[requestLangId]
 			if !isLanguageSupported {
 				// Редирект на страницу с дефолтным языком
-				defaultLang := siteConfig.General.DefaultLanguage
+				defaultLang := config.General.DefaultLanguage
 				var redirectUri string
 
 				// Формируем путь с дефолтным языком
 				if strings.Contains(route, "{lang}") {
 					redirectUri = strings.ReplaceAll(route, "{lang}", defaultLang)
 				} else {
-					redirectUri = strings.ReplaceAll(langTemplate, "{lang}", defaultLang)
+					redirectUri = strings.ReplaceAll(requestLangTemplate, "{lang}", defaultLang)
 					redirectUri = strings.ReplaceAll(redirectUri, "{route}", route)
 				}
 
@@ -177,21 +227,20 @@ func LangHandlers(hr *chi.Mux, route string, siteConfig *types.Config, handler h
 				}
 				return
 			}
-			ctx := context.WithValue(r.Context(), types.ContextKeyLang, langId)
+			ctx := context.WithValue(r.Context(), types.ContextKeyLang, requestLangId)
 			ctx = context.WithValue(ctx, types.ContextKeyIsXDefault, false)
 			cookie := &http.Cookie{
 				Name:     internal.Config.General.LangCookie,
-				Value:    langId,
+				Value:    requestLangId,
 				Expires:  time.Now().Add(time.Hour * 24 * 30),
 				Path:     "/",
 				SameSite: http.SameSiteLaxMode,
 			}
 			r.AddCookie(cookie)
 			http.SetCookie(w, cookie)
-			config := r.Context().Value(types.ContextKeyConfig).(*types.Config)
-			if config.General.NoRedirectDefaultLanguage && langId == config.General.DefaultLanguage && !strings.Contains(route, "{lang}") {
+			if config.General.NoRedirectDefaultLanguage && requestLangId == config.General.DefaultLanguage && !strings.Contains(route, "{lang}") {
 				// for default language, we need to redirect to x-default uri
-				escapedTemplate := regexp.QuoteMeta(langTemplate)
+				escapedTemplate := regexp.QuoteMeta(requestLangTemplate)
 				regexPattern := strings.ReplaceAll(escapedTemplate, "\\{route\\}", "(.*)")
 				regexPattern = strings.ReplaceAll(regexPattern, "\\{lang\\}", config.General.DefaultLanguage)
 				re := regexp.MustCompile("^" + regexPattern + "$")
@@ -216,7 +265,7 @@ func LangHandlers(hr *chi.Mux, route string, siteConfig *types.Config, handler h
 					return
 				}
 			}
-			middlewares.BadBotMiddleware(handler).ServeHTTP(w, r.WithContext(ctx))
+			finalHandler.ServeHTTP(w, r.WithContext(ctx))
 		}))
 	}
 	if strings.Contains(route, "{lang}") {
@@ -226,22 +275,24 @@ func LangHandlers(hr *chi.Mux, route string, siteConfig *types.Config, handler h
 	// And route to detect lang
 	if route == siteConfig.Routes.TopCategories {
 		hr.Handle(fixPageAndIdRoute(route), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			config := configFromRequest(r, siteConfig)
+			requestLangTemplate := languageTemplateForRoute(route, config)
 			langCookie, _ := r.Cookie(internal.Config.General.LangCookie)
 			hostName := r.Context().Value(types.ContextKeyHostName).(string)
 			// If on language-specific domain without cookie, redirect to default domain for lang detection
-			if langCookie == nil && len(siteConfig.LanguageDomains) > 0 {
-				defaultDomain, hasDefault := internal.GetDefaultLanguageDomainTarget(siteConfig)
+			if langCookie == nil && len(config.LanguageDomains) > 0 {
+				defaultDomain, hasDefault := internal.GetDefaultLanguageDomainTarget(config)
 				currentHost := internal.NormalizeHost(r.Host)
 
 				isDedicated := false
-				for _, raw := range siteConfig.LanguageDomains {
+				for _, raw := range config.LanguageDomains {
 					if target, ok := internal.ParseLanguageDomainTarget(raw); ok && target.IsDedicated && target.NormalizedHost == currentHost {
 						isDedicated = true
 						break
 					}
 				}
 
-				if hasDefault && !isDedicated && currentHost != defaultDomain.NormalizedHost && internal.HostInLanguageDomains(currentHost, siteConfig.LanguageDomains) {
+				if hasDefault && !isDedicated && currentHost != defaultDomain.NormalizedHost && internal.HostInLanguageDomains(currentHost, config.LanguageDomains) {
 					redirectPath := r.URL.Path
 					if r.URL.RawQuery != "" {
 						redirectPath += "?" + r.URL.RawQuery
@@ -259,33 +310,33 @@ func LangHandlers(hr *chi.Mux, route string, siteConfig *types.Config, handler h
 			if langCookie != nil {
 				langValue = langCookie.Value
 			}
-			if domainLang := internal.GetLanguageForDomain(hostName, siteConfig); domainLang != "" {
+			if domainLang := internal.GetLanguageForDomain(hostName, config); domainLang != "" {
 				langValue = domainLang
-			} else if siteConfig.General.NoDetectLanguage && langCookie == nil {
-				langValue = siteConfig.General.DefaultLanguage
+			} else if config.General.NoDetectLanguage && langCookie == nil {
+				langValue = config.General.DefaultLanguage
 			}
-			lang := internal.DetectLanguage(langValue, siteConfig.General.DefaultLanguage, r.Header.Get("Accept-Language"))
+			lang := internal.DetectLanguage(langValue, config.General.DefaultLanguage, r.Header.Get("Accept-Language"))
 			// Проверяем, что обнаруженный язык поддерживается
 			_, isLanguageSupported := langMap[lang.Id]
 			if !isLanguageSupported {
 				// Используем дефолтный язык вместо обнаруженного
-				lang = internal.GetLanguage(siteConfig.General.DefaultLanguage)
+				lang = internal.GetLanguage(config.General.DefaultLanguage)
 			}
 			var redirectUri string
-			if lang.Id == siteConfig.General.DefaultLanguage && siteConfig.General.NoRedirectDefaultLanguage {
+			if lang.Id == config.General.DefaultLanguage && config.General.NoRedirectDefaultLanguage {
 				redirectUri = "{route}"
 			} else {
-				redirectUri = strings.ReplaceAll(langTemplate, "{lang}", lang.Id)
+				redirectUri = strings.ReplaceAll(requestLangTemplate, "{lang}", lang.Id)
 			}
 
 			ip := r.Context().Value(types.ContextKeyIp).(string)
 			groupId := internal.DetectCountryGroup(net.ParseIP(ip)).Id
-			if ref := r.Header.Get("Referer"); ref != "" && !siteConfig.General.DisableCategoriesRedirect {
+			if ref := r.Header.Get("Referer"); ref != "" && !config.General.DisableCategoriesRedirect {
 				if u, err := url.Parse(ref); err == nil &&
 					strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.") != hostName &&
 					!internal.IsBot(r.Header.Get("User-Agent")) {
 					var s = strings.ToLower(u.Path + " " + u.RawQuery)
-					if categories, err := db.GetCachedTopCategories(siteConfig, hostName, groupId); err == nil {
+					if categories, err := db.GetCachedTopCategories(config, hostName, groupId); err == nil {
 						for _, cat := range categories.Items {
 							tags := make([]string, 0, len(cat.Tags)+1)
 							for _, t := range cat.Tags {
@@ -297,11 +348,11 @@ func LangHandlers(hr *chi.Mux, route string, siteConfig *types.Config, handler h
 							}
 							for _, t := range tags {
 								if strings.Contains(s, t) {
-									redirectUrl := strings.ReplaceAll(redirectUri, "{route}", siteConfig.Routes.Category)
+									redirectUrl := strings.ReplaceAll(redirectUri, "{route}", config.Routes.Category)
 									redirectUrl = strings.ReplaceAll(redirectUrl, "{slug}", cat.Slug)
 									catId := int64(cat.Id)
-									if siteConfig.Routes.IdXorKey > 0 {
-										catId = catId ^ siteConfig.Routes.IdXorKey
+									if config.Routes.IdXorKey > 0 {
+										catId = catId ^ config.Routes.IdXorKey
 									}
 									redirectUrl = strings.ReplaceAll(redirectUrl, "{id}", strconv.FormatInt(catId, 10))
 									if qs := r.URL.RawQuery; qs != "" {
@@ -322,7 +373,7 @@ func LangHandlers(hr *chi.Mux, route string, siteConfig *types.Config, handler h
 			}
 			isDedicatedAndCorrect := false
 			var targetDomain *internal.LanguageDomainTarget
-			if d, ok := siteConfig.LanguageDomains[lang.Id]; ok {
+			if d, ok := config.LanguageDomains[lang.Id]; ok {
 				if target, ok := internal.ParseLanguageDomainTarget(d); ok {
 					if target.IsDedicated && target.NormalizedHost == hostName {
 						isDedicatedAndCorrect = true
@@ -331,10 +382,10 @@ func LangHandlers(hr *chi.Mux, route string, siteConfig *types.Config, handler h
 				}
 			}
 
-			if (siteConfig.General.NoRedirectDefaultLanguage && lang.Id == siteConfig.General.DefaultLanguage) || isDedicatedAndCorrect {
+			if (config.General.NoRedirectDefaultLanguage && lang.Id == config.General.DefaultLanguage) || isDedicatedAndCorrect {
 				ctx := context.WithValue(r.Context(), types.ContextKeyLang, lang.Id)
 				ctx = context.WithValue(ctx, types.ContextKeyIsXDefault, true)
-				middlewares.BadBotMiddleware(handler).ServeHTTP(w, r.WithContext(ctx))
+				finalHandler.ServeHTTP(w, r.WithContext(ctx))
 				return
 			}
 
@@ -366,21 +417,23 @@ func LangHandlers(hr *chi.Mux, route string, siteConfig *types.Config, handler h
 		}))
 	} else {
 		hr.Handle(fixPageAndIdRoute(route), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			config := configFromRequest(r, siteConfig)
+			requestLangTemplate := languageTemplateForRoute(route, config)
 			langCookie, _ := r.Cookie(internal.Config.General.LangCookie)
 			// If on language-specific domain without cookie, redirect to default domain for lang detection
-			if langCookie == nil && len(siteConfig.LanguageDomains) > 0 {
-				defaultDomain, hasDefault := internal.GetDefaultLanguageDomainTarget(siteConfig)
+			if langCookie == nil && len(config.LanguageDomains) > 0 {
+				defaultDomain, hasDefault := internal.GetDefaultLanguageDomainTarget(config)
 				currentHost := internal.NormalizeHost(r.Host)
 
 				isDedicated := false
-				for _, raw := range siteConfig.LanguageDomains {
+				for _, raw := range config.LanguageDomains {
 					if target, ok := internal.ParseLanguageDomainTarget(raw); ok && target.IsDedicated && target.NormalizedHost == currentHost {
 						isDedicated = true
 						break
 					}
 				}
 
-				if hasDefault && !isDedicated && currentHost != defaultDomain.NormalizedHost && internal.HostInLanguageDomains(currentHost, siteConfig.LanguageDomains) {
+				if hasDefault && !isDedicated && currentHost != defaultDomain.NormalizedHost && internal.HostInLanguageDomains(currentHost, config.LanguageDomains) {
 					redirectPath := r.URL.Path
 					if r.URL.RawQuery != "" {
 						redirectPath += "?" + r.URL.RawQuery
@@ -398,26 +451,26 @@ func LangHandlers(hr *chi.Mux, route string, siteConfig *types.Config, handler h
 			if langCookie != nil {
 				langValue = langCookie.Value
 			}
-			if domainLang := internal.GetLanguageForDomain(internal.NormalizeHost(r.Host), siteConfig); domainLang != "" {
+			if domainLang := internal.GetLanguageForDomain(internal.NormalizeHost(r.Host), config); domainLang != "" {
 				langValue = domainLang
-			} else if siteConfig.General.NoDetectLanguage && langCookie == nil {
-				langValue = siteConfig.General.DefaultLanguage
+			} else if config.General.NoDetectLanguage && langCookie == nil {
+				langValue = config.General.DefaultLanguage
 			}
-			lang := internal.DetectLanguage(langValue, siteConfig.General.DefaultLanguage, r.Header.Get("Accept-Language"))
+			lang := internal.DetectLanguage(langValue, config.General.DefaultLanguage, r.Header.Get("Accept-Language"))
 			// Проверяем, что обнаруженный язык поддерживается
 			_, isLanguageSupported := langMap[lang.Id]
 			if !isLanguageSupported {
 				// Используем дефолтный язык вместо обнаруженного
-				lang = internal.GetLanguage(siteConfig.General.DefaultLanguage)
+				lang = internal.GetLanguage(config.General.DefaultLanguage)
 			}
 			var redirectUri string
-			redirectUri = strings.ReplaceAll(langTemplate, "{lang}", lang.Id)
+			redirectUri = strings.ReplaceAll(requestLangTemplate, "{lang}", lang.Id)
 			var uri = r.URL.Path
 			redirectUri = strings.ReplaceAll(redirectUri, "{route}", uri)
 			isDedicatedAndCorrect := false
 			currentHost := internal.NormalizeHost(r.Host)
 			var targetDomain *internal.LanguageDomainTarget
-			if d, ok := siteConfig.LanguageDomains[lang.Id]; ok {
+			if d, ok := config.LanguageDomains[lang.Id]; ok {
 				if target, ok := internal.ParseLanguageDomainTarget(d); ok {
 					if target.IsDedicated && target.NormalizedHost == currentHost {
 						isDedicatedAndCorrect = true
@@ -426,10 +479,10 @@ func LangHandlers(hr *chi.Mux, route string, siteConfig *types.Config, handler h
 				}
 			}
 
-			if (siteConfig.General.NoRedirectDefaultLanguage && lang.Id == siteConfig.General.DefaultLanguage) || redirectUri == uri || isDedicatedAndCorrect {
+			if (config.General.NoRedirectDefaultLanguage && lang.Id == config.General.DefaultLanguage) || redirectUri == uri || isDedicatedAndCorrect {
 				ctx := context.WithValue(r.Context(), types.ContextKeyLang, lang.Id)
 				ctx = context.WithValue(ctx, types.ContextKeyIsXDefault, true)
-				middlewares.BadBotMiddleware(handler).ServeHTTP(w, r.WithContext(ctx))
+				finalHandler.ServeHTTP(w, r.WithContext(ctx))
 				return
 			}
 

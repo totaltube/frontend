@@ -191,6 +191,175 @@ func GetTemplate(name, path string) (*pongo2.Template, error) {
 	return siteTemplates.get(name, path)
 }
 
+// addDynamicFunctions injects the per-request dynamic context (cookies,
+// headers, client IP/country and write-response helpers) into a template
+// context. It is shared by ParseTemplate and ProcessCachedHTML.
+func addDynamicFunctions(ctx pongo2.Context, w http.ResponseWriter, r *http.Request) {
+	ctx["set_cookie"] = func(name string, value any, expire any) {
+		var expires = time.Now().Add(time.Minute * 60)
+		if e, ok := expire.(time.Time); ok {
+			expires = e
+		}
+		if e, ok := expire.(time.Duration); ok {
+			expires = time.Now().Add(e)
+		}
+		if e, ok := expire.(int64); ok {
+			expires = time.Now().Add(time.Hour * 24 * time.Duration(e))
+		}
+		if e, ok := expire.(int); ok {
+			expires = time.Now().Add(time.Hour * 24 * time.Duration(e))
+		}
+		var cookie = &http.Cookie{
+			Path:    "/",
+			Name:    name,
+			Value:   fmt.Sprintf("%v", value),
+			Expires: expires,
+		}
+		http.SetCookie(w, cookie)
+	}
+	headers := make(map[string]string)
+	for k := range r.Header {
+		headers[k] = r.Header.Get(k)
+	}
+	cookies := make(map[string]string)
+	for _, cookie := range r.Cookies() {
+		cookies[cookie.Name] = cookie.Value
+	}
+	ctx["cookies"] = cookies
+	ctx["headers"] = headers
+	ip := r.Context().Value(types.ContextKeyIp).(string)
+
+	ctx["ip"] = ip
+	// Restore real request context for dynamic blocks (they render after cache fetch,
+	// so these values never leak into the cached skeleton).
+	ctx["uri"] = r.URL.Path
+	ctx["request_uri"] = r.URL.RequestURI()
+	ctx["querystring"] = r.URL.RawQuery
+	ctx["user_agent"] = r.Header.Get("User-Agent")
+	if pageTemplate, ok := ctx["page_template"].(string); ok && pageTemplate == "404" {
+		// On 404 the custom context is sanitized (stable cache skeleton), so rebuild
+		// the query map from the real request for dynamic blocks only.
+		realQuery := make(map[string]string)
+		for k := range r.URL.Query() {
+			realQuery[k] = r.URL.Query().Get(k)
+		}
+		ctx["query"] = realQuery
+	}
+	ctx["country"] = func() string {
+		country, _ := geoip.Country(net.ParseIP(ip))
+		return country
+	}
+	ctx["country_group"] = func() types.CountryGroup {
+		return internal.DetectCountryGroup(net.ParseIP(ip))
+	}
+	ctx["redirect_to"] = func(params ...any) {
+		var url string
+		var code = http.StatusFound
+		if len(params) == 0 {
+			return
+		}
+		if len(params) >= 1 {
+			url = fmt.Sprintf("%v", params[0])
+		}
+		if len(params) >= 2 {
+			code1, _ := strconv.ParseInt(fmt.Sprintf("%v", params[1]), 10, 32)
+			code = int(code1)
+			if code < 300 || code > 399 {
+				code = http.StatusFound
+			}
+		}
+		http.Redirect(w, r, url, code)
+		if internal.Config.General.EnableAccessLog {
+			log.Println("Redirected to", url)
+		}
+	}
+	ctx["custom_send"] = func(params ...any) {
+		if len(params) == 0 {
+			return
+		}
+		var data string
+		var code = http.StatusOK
+		var headers = make(map[string]string)
+		if len(params) >= 1 {
+			data = fmt.Sprintf("%v", params[0])
+		}
+		k := ""
+		v := ""
+		for i := 1; i < len(params); i += 2 {
+			if i+1 < len(params) {
+				k = fmt.Sprintf("%v", params[i])
+				v = fmt.Sprintf("%v", params[i+1])
+				if k == "status" {
+					code1, _ := strconv.ParseInt(v, 10, 32)
+					code = int(code1)
+					continue
+				}
+				headers[k] = v
+			}
+		}
+		if len(params) >= 2 {
+			code1, _ := strconv.ParseInt(fmt.Sprintf("%v", params[1]), 10, 32)
+			code = int(code1)
+		}
+		for k := range headers {
+			w.Header().Add(k, headers[k])
+		}
+		w.WriteHeader(code)
+		_, _ = w.Write([]byte(data))
+	}
+}
+
+// addCustomFunctions injects the site's custom JS template functions
+// (sitePath/js/*.js) into a template context. Shared by ParseTemplate and
+// ProcessCachedHTML.
+func addCustomFunctions(c pongo2.Context, name, path string, config *types.Config, nocache bool) {
+	funcs := siteTemplates.getCustomFunctions(path)
+	for funcName, source := range funcs {
+		fName := funcName
+		fSource := source
+		c[fName] = func(args ...any) any {
+			// log.Printf("DEBUG: Executing custom function %s", fName)
+			if len(fSource) == 0 {
+				return nil
+			}
+			//helpers.KeyMutex.Lock(baseName)
+			//defer helpers.KeyMutex.Unlock(baseName)
+			vm := gojaVmPool.Get().(*goja.Runtime)
+			defer func() {
+				_ = vm.Set("ctx", goja.Undefined())
+				// We only need to clear "ctx" because it's the only global variable we set now.
+				// "config", "fetch", "nocache" are handled by the proxy.
+				gojaVmPool.Put(vm)
+			}()
+			var argsString string
+			proxy := makeContextProxy(vm, map[string]any(c), config, nocache, false)
+			_ = vm.Set("ctx", proxy)
+			var argsNameArray = make([]string, 0, len(args))
+			for argIndex, arg := range args {
+				var argName = fmt.Sprintf("arg%d", argIndex)
+				_ = vm.Set(argName, arg)
+				argsNameArray = append(argsNameArray, argName)
+			}
+			argsString = strings.Join(argsNameArray, ",")
+			var program *goja.Program
+			var err error
+			// Wrap execution in "with(ctx)" to allow transparent access to context variables
+			program, err = getJsProgram("function:"+fName, "with(ctx) { "+string(fSource)+" "+fName+"("+argsString+") }")
+			if err != nil {
+				log.Println("JS Compile Error:", err, fName)
+				return nil
+			}
+			var v goja.Value
+			v, err = runJsProgram(vm, program, fmt.Sprintf("template function %s for %s %s", fName, name, path))
+			if err != nil {
+				log.Println(err, path, name, config.Hostname, funcName+"("+argsString+")")
+				return nil
+			}
+			return v.Export()
+		}
+	}
+}
+
 func ParseTemplate(name, path string, config *types.Config, customContext pongo2.Context,
 	nocache bool, cacheKey string, cacheTtl time.Duration,
 	prepare func() (pongo2.Context, error),
@@ -201,153 +370,6 @@ func ParseTemplate(name, path string, config *types.Config, customContext pongo2
 			err = fmt.Errorf("panic: %v", r)
 		}
 	}()
-	var addDynamicFunctions = func(ctx pongo2.Context) {
-		ctx["set_cookie"] = func(name string, value any, expire any) {
-			var expires = time.Now().Add(time.Minute * 60)
-			if e, ok := expire.(time.Time); ok {
-				expires = e
-			}
-			if e, ok := expire.(time.Duration); ok {
-				expires = time.Now().Add(e)
-			}
-			if e, ok := expire.(int64); ok {
-				expires = time.Now().Add(time.Hour * 24 * time.Duration(e))
-			}
-			if e, ok := expire.(int); ok {
-				expires = time.Now().Add(time.Hour * 24 * time.Duration(e))
-			}
-			var cookie = &http.Cookie{
-				Path:    "/",
-				Name:    name,
-				Value:   fmt.Sprintf("%v", value),
-				Expires: expires,
-			}
-			http.SetCookie(w, cookie)
-		}
-		headers := make(map[string]string)
-		for k := range r.Header {
-			headers[k] = r.Header.Get(k)
-		}
-		cookies := make(map[string]string)
-		for _, cookie := range r.Cookies() {
-			cookies[cookie.Name] = cookie.Value
-		}
-		ctx["cookies"] = cookies
-		ctx["headers"] = headers
-		ip := r.Context().Value(types.ContextKeyIp).(string)
-
-		ctx["ip"] = ip
-		ctx["country"] = func() string {
-			country, _ := geoip.Country(net.ParseIP(ip))
-			return country
-		}
-		ctx["country_group"] = func() types.CountryGroup {
-			return internal.DetectCountryGroup(net.ParseIP(ip))
-		}
-		ctx["redirect_to"] = func(params ...any) {
-			var url string
-			var code = http.StatusFound
-			if len(params) == 0 {
-				return
-			}
-			if len(params) >= 1 {
-				url = fmt.Sprintf("%v", params[0])
-			}
-			if len(params) >= 2 {
-				code1, _ := strconv.ParseInt(fmt.Sprintf("%v", params[1]), 10, 32)
-				code = int(code1)
-				if code < 300 || code > 399 {
-					code = http.StatusFound
-				}
-			}
-			http.Redirect(w, r, url, code)
-			if internal.Config.General.EnableAccessLog {
-				log.Println("Redirected to", url)
-			}
-		}
-		ctx["custom_send"] = func(params ...any) {
-			if len(params) == 0 {
-				return
-			}
-			var data string
-			var code = http.StatusOK
-			var headers = make(map[string]string)
-			if len(params) >= 1 {
-				data = fmt.Sprintf("%v", params[0])
-			}
-			k := ""
-			v := ""
-			for i := 1; i < len(params); i += 2 {
-				if i+1 < len(params) {
-					k = fmt.Sprintf("%v", params[i])
-					v = fmt.Sprintf("%v", params[i+1])
-					if k == "status" {
-						code1, _ := strconv.ParseInt(v, 10, 32)
-						code = int(code1)
-						continue
-					}
-					headers[k] = v
-				}
-			}
-			if len(params) >= 2 {
-				code1, _ := strconv.ParseInt(fmt.Sprintf("%v", params[1]), 10, 32)
-				code = int(code1)
-			}
-			for k := range headers {
-				w.Header().Add(k, headers[k])
-			}
-			w.WriteHeader(code)
-			_, _ = w.Write([]byte(data))
-		}
-	}
-	// Adding custom functions to context
-	var addCustomFunctions = func(c pongo2.Context) {
-		funcs := siteTemplates.getCustomFunctions(path)
-		for funcName, source := range funcs {
-			fName := funcName
-			fSource := source
-			c[fName] = func(args ...any) any {
-				// log.Printf("DEBUG: Executing custom function %s", fName)
-				if len(fSource) == 0 {
-					return nil
-				}
-				//helpers.KeyMutex.Lock(baseName)
-				//defer helpers.KeyMutex.Unlock(baseName)
-				vm := gojaVmPool.Get().(*goja.Runtime)
-				defer func() {
-					_ = vm.Set("ctx", goja.Undefined())
-					// We only need to clear "ctx" because it's the only global variable we set now.
-					// "config", "fetch", "nocache" are handled by the proxy.
-					gojaVmPool.Put(vm)
-				}()
-				var argsString string
-				proxy := makeContextProxy(vm, map[string]any(c), config, nocache, false)
-				_ = vm.Set("ctx", proxy)
-				var argsNameArray = make([]string, 0, len(args))
-				for argIndex, arg := range args {
-					var argName = fmt.Sprintf("arg%d", argIndex)
-					_ = vm.Set(argName, arg)
-					argsNameArray = append(argsNameArray, argName)
-				}
-				argsString = strings.Join(argsNameArray, ",")
-				var program *goja.Program
-				var err error
-				// Wrap execution in "with(ctx)" to allow transparent access to context variables
-				program, err = getJsProgram("function:"+fName, "with(ctx) { "+string(fSource)+" "+fName+"("+argsString+") }")
-				if err != nil {
-					log.Println("JS Compile Error:", err, fName)
-					return nil
-				}
-				var v goja.Value
-				v, err = runJsProgram(vm, program, fmt.Sprintf("template function %s for %s %s", fName, name, path))
-				if err != nil {
-					log.Println(err, path, name, config.Hostname, funcName+"("+argsString+")")
-					return nil
-				}
-				return v.Export()
-			}
-		}
-	}
 	var extendedTtl = time.Duration(math.Max(float64(time.Minute*5), float64(cacheTtl)))
 	var dataCtx pongo2.Context
 	dataCtx, err = prepare()
@@ -366,7 +388,7 @@ func ParseTemplate(name, path string, config *types.Config, customContext pongo2
 	}
 	recreateFunc := func() (result []byte, err error) {
 		c := generateContext(name, path, customContextCopy)
-		addCustomFunctions(c)
+		addCustomFunctions(c, name, path, config, nocache)
 		var template *pongo2.Template
 		template, err = GetTemplate(name, path)
 		if err != nil {
@@ -400,10 +422,32 @@ func ParseTemplate(name, path string, config *types.Config, customContext pongo2
 		}
 		return
 	}
-	c := generateContext(name, path, customContext)
-	addCustomFunctions(c)
-	addDynamicFunctions(c)
-	parsed = InsertDynamic(cached, path, c)
-	parsed = postHook(parsed, name, path, config, c, nocache)
+	parsed, err = ProcessCachedHTML(cached, name, path, config, customContext, nocache, w, r)
 	return
+}
+
+// ProcessCachedHTML applies the same per-request dynamic processing and
+// posthooks to previously rendered (cached) HTML that ParseTemplate applies on
+// cache hits. It is the single path for serving cached pages (e.g. the
+// pre-PoW cached Search fast path) without re-rendering the template,
+// touching the API or triggering a cache recreate.
+//
+// Unlike ParseTemplate, the caller is not always protected by an outer
+// recover, so panics raised by per-request dynamic functions or posthooks are
+// caught here and returned as errors instead of crashing the request.
+func ProcessCachedHTML(cached []byte, name, path string, config *types.Config, customContext pongo2.Context,
+	nocache bool, w http.ResponseWriter, r *http.Request) (parsed []byte, err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			log.Printf("PANIC in ProcessCachedHTML for %s %s: %v\nStack: %s", name, path, rec, debug.Stack())
+			err = fmt.Errorf("panic: %v", rec)
+		}
+	}()
+	c := generateContext(name, path, customContext)
+	addCustomFunctions(c, name, path, config, nocache)
+	if disableDynamicRequestContext, _ := customContext["__disable_dynamic_request_context"].(bool); !disableDynamicRequestContext {
+		addDynamicFunctions(c, w, r)
+	}
+	parsed = InsertDynamic(cached, path, c)
+	return postHook(parsed, name, path, config, c, nocache), nil
 }

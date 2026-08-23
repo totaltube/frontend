@@ -43,6 +43,7 @@ type CategoryResult struct {
 	Views              int32              `json:"views"`
 	CustomData         CustomData         `json:"custom_data"`
 	CustomTranslations CustomTranslations `json:"custom_translations"`
+	Aliases            []string           `json:"aliases,omitempty"`
 	selectedThumb      *int
 }
 type CategoryResults struct {

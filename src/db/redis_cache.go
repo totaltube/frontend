@@ -14,7 +14,8 @@ import (
 )
 
 const (
-	redisKeyPrefixPage = "cache:"
+	redisKeyPrefixPage        = "cache:"
+	redisKeyPrefixAPINegative = "neg:api:"
 )
 
 var rdb *redis.Client
@@ -62,6 +63,9 @@ func closeRedis() {
 }
 
 func redisKey(prefix, key string) string {
+	if internal.Config == nil {
+		return prefix + key
+	}
 	return internal.Config.Database.RedisPrefix + prefix + key
 }
 
@@ -144,7 +148,28 @@ func redisKeyKind(key string) string {
 	if strings.Contains(key, redisKeyPrefixPage) {
 		return "page-cache"
 	}
+	if strings.Contains(key, redisKeyPrefixAPINegative) {
+		return "api-negative-cache"
+	}
 	return "unknown"
+}
+
+func GetAPINegativeCache(key string) bool {
+	if key == "" {
+		return false
+	}
+	_, found, err := redisGetBytes(redisKey(redisKeyPrefixAPINegative, key))
+	if err != nil {
+		return false
+	}
+	return found
+}
+
+func SetAPINegativeCache(key string, ttl time.Duration) {
+	if key == "" || ttl <= 0 {
+		return
+	}
+	_ = redisSetBytes(redisKey(redisKeyPrefixAPINegative, key), []byte("1"), ttl)
 }
 
 type cacheEnvelope struct {
@@ -174,6 +199,13 @@ func redisGetPageCache(cacheKey string) ([]byte, bool, bool) {
 }
 
 func redisSetPageCache(cacheKey string, data []byte, timeout, extendedTimeout time.Duration) {
+	if rdb == nil {
+		// No redis client: the write is a no-op (redisSetBytes would skip it
+		// anyway). Returning here also avoids the internal.Config
+		// dereference in redisKey() from the background batch store workers,
+		// which run for the process lifetime.
+		return
+	}
 	redisSetPageCacheWithTTLAndExpires(cacheKey, data, timeout+extendedTimeout, time.Now().Add(timeout))
 }
 
@@ -182,6 +214,11 @@ func redisSetPageCacheWithTTL(cacheKey string, data []byte, ttl time.Duration) {
 }
 
 func redisSetPageCacheWithTTLAndExpires(cacheKey string, data []byte, ttl time.Duration, expiresAt time.Time) {
+	if rdb == nil {
+		// Same as redisSetPageCache: nothing to write, no config dereference
+		// needed (this is also reachable from the batch store workers).
+		return
+	}
 	if ttl <= 0 {
 		return
 	}
@@ -202,4 +239,3 @@ func redisSetPageCacheWithTTLAndExpires(cacheKey string, data []byte, ttl time.D
 		log.Println("redis page-cache write error:", err)
 	}
 }
-

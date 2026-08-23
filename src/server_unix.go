@@ -260,6 +260,9 @@ func PidExists(pid int32) (bool, error) {
 func startChild(socket bool) {
 	log.Println("Initializing database...")
 	db.InitDB()
+	// Flush rendered-page caches when their schema version changed (e.g. after
+	// upgrading from a build with unsigned dynamic markers).
+	db.EnsurePageCacheSchemaVersion()
 
 	// initLanguages and initCountryGroups are independent network calls — run in parallel.
 	log.Println("Initializing languages and country groups...")

@@ -17,61 +17,70 @@ func InsertDynamic(src []byte, path string, userCtx pongo2.Context) (result []by
 	result = replaceDynamicRegex.ReplaceAllFunc(src, func(match []byte) (result []byte) {
 		var err error
 		matches := replaceDynamicRegex.FindSubmatch(match)
-		expression := html.UnescapeString(string(matches[1]))
-		if expression == "short" && string(matches[2]) != "" {
+		mode := html.UnescapeString(string(matches[1]))
+		sig, payload, ok := strings.Cut(string(matches[2]), dynamicSignatureSeparator)
+		// Cached HTML mixes trusted template output with untrusted, unescaped
+		// content (imported titles/descriptions). Only HMAC-signed markers are
+		// legitimate; unsigned legacy markers or forged ones coming from
+		// injected content must never be evaluated as template code — drop
+		// them silently (logging would let attackers spam the log via titles).
+		if !ok || !dynamicPayloadVerify(payload, sig) {
+			return []byte("")
+		}
+		switch mode {
+		case "short":
 			var expressionBytes []byte
-			expressionBytes, err = helpers.FromBase64(string(matches[2]))
+			expressionBytes, err = helpers.FromBase64(payload)
 			if err != nil {
-				log.Println("Error rendering dynamic expression [ " + string(matches[2]) + " ]: " + err.Error())
+				log.Println("Error rendering dynamic expression [ " + payload + " ]: " + err.Error())
 				return []byte("")
 			}
-			expression = string(expressionBytes)
-		}
-		if strings.HasPrefix(expression, "include ") {
-			var tpl *pongo2.Template
-			tpl, err = pongo2.FromString("{{" + strings.TrimPrefix(expression, "include ") + "}}")
-			if err != nil {
-				return []byte("Error rendering dynamic expression [ " + expression + " ]: " + err.Error() + " " + string(matches[1]) + " - " + expression)
-			}
-			var templateName string
-			templateName, err = tpl.Execute(userCtx)
-			if err != nil {
-				return []byte("Error rendering dynamic expression [ " + expression + " ]: " + err.Error())
-			}
-			sp := strings.Split(templateName, ".")
-			if len(sp) > 1 && sp[len(sp)-1] == "twig" {
-				sp = sp[0 : len(sp)-1]
-			}
-			tpl, err = GetTemplate(strings.Join(sp, "."), path)
-			if err != nil {
-				if err == ErrTemplateNotFound {
-					err = errors.New("wrong template name")
+			expression := string(expressionBytes)
+			if strings.HasPrefix(expression, "include ") {
+				var tpl *pongo2.Template
+				tpl, err = pongo2.FromString("{{" + strings.TrimPrefix(expression, "include ") + "}}")
+				if err != nil {
+					return []byte("Error rendering dynamic expression [ " + expression + " ]: " + err.Error() + " short - " + expression)
 				}
-				return []byte("Error rendering dynamic expression [ " + expression + " ]: " + err.Error())
+				var templateName string
+				templateName, err = tpl.Execute(userCtx)
+				if err != nil {
+					return []byte("Error rendering dynamic expression [ " + expression + " ]: " + err.Error())
+				}
+				sp := strings.Split(templateName, ".")
+				if len(sp) > 1 && sp[len(sp)-1] == "twig" {
+					sp = sp[0 : len(sp)-1]
+				}
+				tpl, err = GetTemplate(strings.Join(sp, "."), path)
+				if err != nil {
+					if err == ErrTemplateNotFound {
+						err = errors.New("wrong template name")
+					}
+					return []byte("Error rendering dynamic expression [ " + expression + " ]: " + err.Error())
+				}
+				result, err = tpl.ExecuteBytes(userCtx)
+				if err != nil {
+					log.Println(err)
+				}
+				return result
 			}
-			result, err = tpl.ExecuteBytes(userCtx)
-			if err != nil {
-				log.Println(err)
+			if expression != "" && expression != "inner" {
+				var tpl *pongo2.Template
+				tpl, err = pongo2.FromString("{{" + expression + "}}")
+				if err != nil {
+					return []byte("Error rendering dynamic expression [ " + expression + " ]: " + err.Error())
+				}
+				result, err = tpl.ExecuteBytes(userCtx)
+				if err != nil {
+					return []byte("Error rendering dynamic expression [ " + expression + " ]: " + err.Error())
+				}
+				return
 			}
-			return result
-		}
-		if expression != "" && expression != "inner" {
-			var tpl *pongo2.Template
-			tpl, err = pongo2.FromString("{{" + expression + "}}")
+		case "inner":
+			var templateCode []byte
+			templateCode, err = helpers.FromBase64(payload)
 			if err != nil {
-				return []byte("Error rendering dynamic expression [ " + expression + " ]: " + err.Error())
-			}
-			result, err = tpl.ExecuteBytes(userCtx)
-			if err != nil {
-				return []byte("Error rendering dynamic expression [ " + expression + " ]: " + err.Error())
-			}
-			return
-		}
-		innerExpression := matches[2]
-		if string(innerExpression) != "" {
-			templateCode, err := helpers.FromBase64(string(innerExpression))
-			if err != nil {
-				log.Println("Error rendering dynamic expression [ " + string(innerExpression) + " ]: " + err.Error())
+				log.Println("Error rendering dynamic expression [ " + payload + " ]: " + err.Error())
 				return []byte("")
 			}
 			var tpl *pongo2.Template
@@ -83,6 +92,7 @@ func InsertDynamic(src []byte, path string, userCtx pongo2.Context) (result []by
 			if err != nil {
 				return []byte("Error rendering dynamic expression [ " + string(templateCode) + " ]: " + err.Error())
 			}
+			return result
 		}
 		return result
 	})

@@ -62,6 +62,30 @@ func TestCollectConfigHostsNonStrictDeduplicates(t *testing.T) {
 	}
 }
 
+func TestIsOutRoutePath(t *testing.T) {
+	tests := []struct {
+		name     string
+		path     string
+		outRoute string
+		want     bool
+	}{
+		{name: "exact", path: "/c", outRoute: "/c", want: true},
+		{name: "trailing slash", path: "/c/", outRoute: "/c", want: true},
+		{name: "custom exact", path: "/count", outRoute: "/count", want: true},
+		{name: "different path", path: "/content", outRoute: "/c", want: false},
+		{name: "disabled", path: "/c", outRoute: "-", want: false},
+		{name: "empty", path: "/c", outRoute: "", want: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := isOutRoutePath(tt.path, tt.outRoute); got != tt.want {
+				t.Fatalf("expected %v, got %v", tt.want, got)
+			}
+		})
+	}
+}
+
 func TestListSiteConfigsIgnoresSymlinks(t *testing.T) {
 	sitesDir := t.TempDir()
 

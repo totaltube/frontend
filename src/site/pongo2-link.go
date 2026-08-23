@@ -90,6 +90,18 @@ func (node *tagLinkNode) Execute(ctx *pongo2.ExecutionContext, writer pongo2.Tem
 		return err
 	}
 	what := w.String()
+	if what == "current" && is404Template(linkContext.Public) {
+		link = currentRequestURI(linkContext.Public)
+		if as != "" {
+			linkContext.Public[as] = link
+		} else {
+			_, err1 := writer.WriteString(template.HTMLEscapeString(link))
+			if err1 != nil {
+				return &pongo2.Error{Sender: "tag:link", OrigError: err1}
+			}
+		}
+		return nil
+	}
 	var args = make([]any, 0, 30)
 	for name, a := range copyArgs {
 		value, err := a.Evaluate(linkContext)

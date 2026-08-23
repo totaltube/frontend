@@ -133,6 +133,10 @@ type (
 		CanonicalUrl                       string   `toml:"canonical_url"`
 		TradeUrlTemplate                   string   `toml:"trade_url_template"`
 		LocalTradeUrlTemplate              string   `toml:"local_trade_url_template"`
+		TradeGateMode                      *string  `toml:"trade_gate_mode"`
+		TradeGateExemptChina               *bool    `toml:"trade_gate_exempt_china"`
+		TradeGateExemptSEBots              *bool    `toml:"trade_gate_exempt_se_bots"`
+		SearchPowMode                      *string  `toml:"search_pow_mode"`
 		ModelsPerPage                      int      `toml:"models_per_page"`
 		DefaultResultsPerPage              int64    `toml:"default_results_per_page"`
 		SearchResultsPerPage               int64    `toml:"search_results_per_page"`

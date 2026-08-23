@@ -7,6 +7,7 @@ import (
 	"math/rand"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -71,6 +72,28 @@ var Model = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 	durationTo, _ := strconv.ParseInt(r.URL.Query().Get(config.Params.DurationLt), 10, 64)
 	ip := r.Context().Value(types.ContextKeyIp).(string)
 	groupId := internal.DetectCountryGroup(net.ParseIP(ip)).Id
+	// Редирект на канонический URL, если миньон разрезолвил алиас в canonical slug через old_slugs
+	if modelSlug != "" {
+		miResult, _, miErr := api.ModelInfo(config, langId, modelId, modelSlug, groupId)
+		if miErr == nil && miResult != nil && miResult.Slug != "" && miResult.Slug != modelSlug {
+			link := site.GetLink("model", config, hostName, langId, false, "slug", miResult.Slug, "id", miResult.Id, "page", page)
+			parsedLink, parseErr := url.Parse(link)
+			if parseErr == nil {
+				q := parsedLink.Query()
+				for key, vals := range r.URL.Query() {
+					switch key {
+					case config.Params.Page, config.Params.ModelSlug, config.Params.ModelId:
+						continue
+					}
+					q.Set(key, vals[0])
+				}
+				parsedLink.RawQuery = q.Encode()
+				link = parsedLink.String()
+			}
+			http.Redirect(w, r, link, http.StatusMovedPermanently)
+			return
+		}
+	}
 	customContext := generateCustomContext(w, r, "model")
 	amount := config.General.ModelResultsPerPage
 	if amount == 0 {

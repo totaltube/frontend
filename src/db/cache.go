@@ -32,6 +32,50 @@ var recreatingNow sync.Map
 var recreateQueue chan recreateInfo
 var innerRecreateQueue chan recreateInfo // extra queue for requests inside recreate functions to avoid deadlock
 var badgerReadSem chan struct{}          // semaphore limiting concurrent Badger read transactions
+var cacheActiveRecreateWorkers atomic.Int64
+var cacheRecreateJobsStarted atomic.Uint64
+var cacheAsyncQueueFull atomic.Uint64
+var cacheSyncQueueFull atomic.Uint64
+var cacheWorkerTimeouts atomic.Uint64
+var cacheBadgerReadTimeouts atomic.Uint64
+
+type CacheStats struct {
+	RecreateQueueLen   int
+	RecreateQueueCap   int
+	InnerQueueLen      int
+	InnerQueueCap      int
+	StoreQueueLen      int
+	StoreQueueCap      int
+	StoreQueueDrops    uint64
+	ActiveWorkers      int64
+	JobsStarted        uint64
+	AsyncQueueFull     uint64
+	SyncQueueFull      uint64
+	WorkerTimeouts     uint64
+	BadgerReadInUse    int
+	BadgerReadCap      int
+	BadgerReadTimeouts uint64
+}
+
+func CacheStatsSnapshot() CacheStats {
+	return CacheStats{
+		RecreateQueueLen:   len(recreateQueue),
+		RecreateQueueCap:   cap(recreateQueue),
+		InnerQueueLen:      len(innerRecreateQueue),
+		InnerQueueCap:      cap(innerRecreateQueue),
+		StoreQueueLen:      len(cacheStoreQueue),
+		StoreQueueCap:      cap(cacheStoreQueue),
+		StoreQueueDrops:    atomic.LoadUint64(&cacheStoreDrops),
+		ActiveWorkers:      cacheActiveRecreateWorkers.Load(),
+		JobsStarted:        cacheRecreateJobsStarted.Load(),
+		AsyncQueueFull:     cacheAsyncQueueFull.Load(),
+		SyncQueueFull:      cacheSyncQueueFull.Load(),
+		WorkerTimeouts:     cacheWorkerTimeouts.Load(),
+		BadgerReadInUse:    len(badgerReadSem),
+		BadgerReadCap:      cap(badgerReadSem),
+		BadgerReadTimeouts: cacheBadgerReadTimeouts.Load(),
+	}
+}
 
 func isInnerRecreateKey(cacheKey string) bool {
 	return strings.HasPrefix(cacheKey, "in:")
@@ -63,6 +107,7 @@ func triggerAsyncRecreate(
 	select {
 	case getRecreateQueue(cacheKey) <- job:
 	default:
+		cacheAsyncQueueFull.Add(1)
 		recreatingNow.Delete(cacheKey)
 		log.Printf("async cache recreate queue full for %s", cacheKey)
 	}
@@ -71,7 +116,10 @@ func triggerAsyncRecreate(
 func recreateJob(job recreateInfo) {
 	var err error
 	var doneChannelClosed int32 // атомарный флаг для защиты от двойного закрытия канала
+	cacheRecreateJobsStarted.Add(1)
+	cacheActiveRecreateWorkers.Add(1)
 	defer func() {
+		cacheActiveRecreateWorkers.Add(-1)
 		defer recreatingNow.Delete(job.cacheKey)
 		if r := recover(); r != nil {
 			log.Println("recover in cache recreate worker: ", r)
@@ -140,6 +188,7 @@ func readFromBadgerCache(key, expireKey []byte) (data []byte, ttlLeft time.Durat
 	select {
 	case badgerReadSem <- struct{}{}:
 	case <-time.After(5 * time.Second):
+		cacheBadgerReadTimeouts.Add(1)
 		return nil, 0, time.Time{}, false, false, fmt.Errorf("badger read semaphore timeout")
 	}
 	defer func() { <-badgerReadSem }()
@@ -318,10 +367,12 @@ func GetCachedTimeout(
 				// Результат получен
 			case <-time.After(time.Second * 30):
 				// Таймаут ожидания результата от воркера
+				cacheWorkerTimeouts.Add(1)
 				log.Printf("cache recreate worker timeout for %s", cacheKey)
 				err = fmt.Errorf("cache recreate worker timeout")
 			}
 		case <-time.After(time.Second * 5):
+			cacheSyncQueueFull.Add(1)
 			// Очередь полна - проверяем L0 (вдруг другая горутина уже пересоздала этот ключ)
 			if data, ok := getL0(cacheKey); ok {
 				return data, nil
@@ -417,37 +468,43 @@ func recreateAndStore(
 var clearCacheMutex sync.Mutex
 
 // ClearCacheByPrefix clears cache by prefix
+// clearRedisPageCache deletes all rendered-page cache entries under the
+// given prefix from Redis (SCAN + DEL batches).
+func clearRedisPageCache(prefix string) (err error) {
+	if rdb == nil {
+		return nil
+	}
+	pattern := redisKey(redisKeyPrefixPage, prefix) + "*"
+	ctx := context.Background()
+	var cursor uint64
+	for {
+		var keys []string
+		keys, cursor, err = rdb.Scan(ctx, cursor, pattern, 1000).Result()
+		if err != nil {
+			if err == redis.Nil {
+				err = nil
+			}
+			return err
+		}
+		if len(keys) > 0 {
+			if delErr := rdb.Del(ctx, keys...).Err(); delErr != nil && delErr != redis.Nil {
+				return delErr
+			}
+		}
+		if cursor == 0 {
+			break
+		}
+	}
+	return nil
+}
+
 func ClearCacheByPrefix(prefix string) (err error) {
 	clearCacheMutex.Lock()
 	defer clearCacheMutex.Unlock()
 
 	// Redis-only mode: use SCAN + DEL
 	if bdb == nil {
-		if rdb == nil {
-			return nil
-		}
-		pattern := redisKey(redisKeyPrefixPage, prefix) + "*"
-		ctx := context.Background()
-		var cursor uint64
-		for {
-			var keys []string
-			keys, cursor, err = rdb.Scan(ctx, cursor, pattern, 1000).Result()
-			if err != nil {
-				if err == redis.Nil {
-					err = nil
-				}
-				return err
-			}
-			if len(keys) > 0 {
-				if delErr := rdb.Del(ctx, keys...).Err(); delErr != nil && delErr != redis.Nil {
-					return delErr
-				}
-			}
-			if cursor == 0 {
-				break
-			}
-		}
-		return nil
+		return clearRedisPageCache(prefix)
 	}
 
 	var (

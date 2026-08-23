@@ -30,6 +30,9 @@ func startServer() {
 func server(_ overseer.State) {
 	log.Println("Initializing database...")
 	db.InitDB()
+	// Flush rendered-page caches when their schema version changed (e.g. after
+	// upgrading from a build with unsigned dynamic markers).
+	db.EnsurePageCacheSchemaVersion()
 	log.Println("Initializing languages...")
 	initLanguages()
 	log.Println("Initializing pongo templates...")

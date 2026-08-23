@@ -1,10 +1,21 @@
 package site
 
 import (
+	"net/url"
+	"sync"
 	"testing"
+
+	"github.com/flosch/pongo2/v6"
 
 	"sersh.com/totaltube/frontend/types"
 )
+
+var initPongo2TestOnce sync.Once
+
+func initPongo2ForTest(t *testing.T) {
+	t.Helper()
+	initPongo2TestOnce.Do(InitPongo2)
+}
 
 func TestGetLinkDedicated(t *testing.T) {
 	config := &types.Config{
@@ -47,5 +58,47 @@ func TestGetLinkDedicated(t *testing.T) {
 	expectedDedicatedClean := "/video/456"
 	if linkDedicatedClean != expectedDedicatedClean {
 		t.Errorf("GetLink dedicated stripping failed. Got: %q, Expected: %q", linkDedicatedClean, expectedDedicatedClean)
+	}
+}
+
+func TestCurrentLinkOn404UsesRequestURI(t *testing.T) {
+	ctx := pongo2.Context{
+		"config": &types.Config{
+			General: types.ConfigGeneral{
+				MultiLanguage:   true,
+				DefaultLanguage: "en",
+			},
+			Routes: types.ConfigRoutes{
+				LanguageTemplate: "/{lang}{route}",
+			},
+		},
+		"host":            "example.com",
+		"lang":            &types.Language{Id: "en"},
+		"page_template":   "404",
+		"route":           "404",
+		"params":          map[string]string{},
+		"canonical_query": url.Values{},
+		"uri":             "/missing/video",
+		"querystring":     "q=one&x=2",
+		"request_uri":     "/missing/video?q=one&x=2",
+	}
+
+	generated := generateContext("404", "", ctx)
+	linkFunc := generated["link"].(func(string, ...any) string)
+	if got := linkFunc("current", "lang", "ru"); got != "/missing/video?q=one&x=2" {
+		t.Fatalf("link function returned %q", got)
+	}
+
+	initPongo2ForTest(t)
+	tpl, err := pongo2.FromString(`{% link "current", lang="ru" %}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := tpl.Execute(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != "/missing/video?q=one&amp;x=2" {
+		t.Fatalf("link tag returned %q", out)
 	}
 }

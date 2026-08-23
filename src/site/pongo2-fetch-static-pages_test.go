@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -14,11 +13,9 @@ import (
 	"sersh.com/totaltube/frontend/types"
 )
 
-var initPongo2FetchStaticPagesOnce sync.Once
-
 func initPongo2FetchStaticPages(t *testing.T) {
 	t.Helper()
-	initPongo2FetchStaticPagesOnce.Do(InitPongo2)
+	initPongo2ForTest(t)
 }
 
 func staticPagesFetchTestConfig(t *testing.T, handler http.HandlerFunc) *types.Config {

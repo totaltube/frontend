@@ -209,7 +209,7 @@ var ContentItem = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) 
 			var err error
 			var response json.RawMessage
 			response, err = db.GetCachedTimeout(cacheKey+":data", time.Duration(cacheTtl), time.Duration(cacheTtl), func() ([]byte, error) {
-				return api.ContentItemRaw(config, langId, slug, id, orfl, int64(relatedAmount), groupId, relatedParams)
+				return contentItemRaw(config, langId, slug, id, orfl, int64(relatedAmount), groupId, relatedParams)
 			}, nocache)
 			if err != nil {
 				if strings.Contains(err.Error(), "not found") {
@@ -405,7 +405,7 @@ func getContentItemFunc(config *types.Config, langId string, groupId int64, noca
 			fmt.Sprintf("%s:%s:%d:%s:%v:%d:%d:%d", config.Hostname, langId, id, slug, orfl, relatedAmount, groupId, relatedRandomizeLast),
 		)
 		results, err := db.GetCachedTimeout(cacheKey+":data", time.Duration(cacheTime), time.Duration(cacheTime), func() ([]byte, error) {
-			return api.ContentItemRaw(config, langId, slug, id, orfl, relatedAmount, groupId, relatedParams)
+			return contentItemRaw(config, langId, slug, id, orfl, relatedAmount, groupId, relatedParams)
 		}, nocache)
 		if err != nil {
 			log.Println("can't get content item:", err, config.Hostname)

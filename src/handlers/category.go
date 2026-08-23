@@ -7,6 +7,7 @@ import (
 	"math/rand"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -95,6 +96,28 @@ var Category = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 	}
 	if categoryId > 0 && config.Routes.IdXorKey > 0 {
 		categoryId = categoryId ^ config.Routes.IdXorKey
+	}
+	// Редирект на канонический URL, если миньон разрезолвил алиас в canonical slug через old_slugs
+	if categorySlug != "" {
+		ciResult, _, ciErr := api.CategoryInfo(config, langId, categoryId, categorySlug)
+		if ciErr == nil && ciResult != nil && ciResult.Slug != "" && ciResult.Slug != categorySlug {
+			link := site.GetLink("category", config, hostName, langId, false, "slug", ciResult.Slug, "id", ciResult.Id, "page", page)
+			parsedLink, parseErr := url.Parse(link)
+			if parseErr == nil {
+				q := parsedLink.Query()
+				for key, vals := range r.URL.Query() {
+					switch key {
+					case config.Params.Page, config.Params.CategorySlug, config.Params.CategoryId:
+						continue
+					}
+					q.Set(key, vals[0])
+				}
+				parsedLink.RawQuery = q.Encode()
+				link = parsedLink.String()
+			}
+			http.Redirect(w, r, link, http.StatusMovedPermanently)
+			return
+		}
 	}
 	sortBy := r.URL.Query().Get(config.Params.SortBy)
 	switch sortBy {
