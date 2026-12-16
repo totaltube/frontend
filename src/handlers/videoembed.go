@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"net"
 	"net/http"
 	"slices"
 	"strconv"
@@ -40,8 +39,7 @@ var VideoEmbed = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 	if id > 0 && config.Routes.IdXorKey > 0 {
 		id = id ^ config.Routes.IdXorKey
 	}
-	ip := r.Context().Value(types.ContextKeyIp).(string)
-	groupId := internal.DetectCountryGroup(net.ParseIP(ip)).Id
+	groupId := internal.RequestCountryGroup(r).Id
 	customContext := generateCustomContext(w, r, "video-embed")
 	params := customContext["params"].(map[string]string)
 	relatedRandomizeLast := 0
@@ -66,7 +64,7 @@ var VideoEmbed = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		RandomizeLast:                relatedRandomizeLast,
 	}
 	cacheKey := "video-embed:" + helpers.Md5Hash(
-		fmt.Sprintf("%s:%s:%d:%s", hostName, langId, id, slug),
+		fmt.Sprintf("%s:%s:%d:%s:%d", hostName, langId, id, slug, groupId),
 	)
 	var cacheTtl types.Duration
 	if config.CacheTimeouts.ContentItem != nil {
@@ -85,6 +83,9 @@ var VideoEmbed = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				return contentItemRaw(config, langId, slug, id, true, 0, groupId, relatedParams)
 			}, nocache)
 			if err != nil {
+				if errors.Is(err, api.ErrContentGone) {
+					return ctx, err
+				}
 				if strings.Contains(err.Error(), "not found") {
 					return ctx, errors.New("content item not found")
 				}
@@ -111,6 +112,10 @@ var VideoEmbed = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			return ctx, nil
 		}, w, r)
 	if err != nil {
+		if errors.Is(err, api.ErrContentGone) {
+			outputNotFound(w, r, err.Error(), http.StatusGone)
+			return
+		}
 		if strings.Contains(err.Error(), "not found") {
 			render.Status(r, 404)
 			render.HTML(w, r, "content not found")

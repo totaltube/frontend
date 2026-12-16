@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -28,6 +27,7 @@ func getTopCategoriesFunc(config *types.Config, langId string, groupId int64) fu
 	return func(args ...any) *types.CategoryResults {
 		parsingName := true
 		var page int64 = 1
+		exclude := internal.ContentExcludeFor(config, internal.ExcludeTopCategories)
 		curName := ""
 		for k := range args {
 			if parsingName {
@@ -44,9 +44,11 @@ func getTopCategoriesFunc(config *types.Config, langId string, groupId int64) fu
 				page, _ = strconv.ParseInt(val, 10, 32)
 			case "group_id":
 				groupId, _ = strconv.ParseInt(val, 10, 32)
+			case "exclude", "exclude_categories", "exclude_tags", "exclude_custom":
+				exclude = applyExcludeArg(exclude, curName, val)
 			}
 		}
-		results, err := api.TopCategories(config, langId, page, groupId)
+		results, err := api.TopCategories(config, langId, page, groupId, exclude)
 		if err != nil {
 			log.Println("can't get top categories:", err)
 			return nil
@@ -69,8 +71,7 @@ var TopCategories = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request
 	config := r.Context().Value(types.ContextKeyConfig).(*types.Config)
 	hostName := r.Context().Value(types.ContextKeyHostName).(string)
 	langId := r.Context().Value(types.ContextKeyLang).(string)
-	ip := r.Context().Value(types.ContextKeyIp).(string)
-	groupId := internal.DetectCountryGroup(net.ParseIP(ip)).Id
+	groupId := internal.RequestCountryGroup(r).Id
 	page, _ := strconv.ParseInt(helpers.FirstNotEmpty(chi.URLParam(r, "page"), r.URL.Query().Get(config.Params.Page), "1"), 10, 16)
 	if page <= 0 {
 		page = 1
@@ -89,7 +90,7 @@ var TopCategories = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request
 								redirectUrl = strings.ReplaceAll(config.Routes.LanguageTemplate, "{lang}", langId)
 								redirectUrl = strings.ReplaceAll(redirectUrl, "{route}", config.Routes.Category)
 							}
-							redirectUrl = strings.ReplaceAll(redirectUrl, "{slug}", cat.Slug)
+							redirectUrl = strings.ReplaceAll(redirectUrl, "{slug}", cat.SlugForLanguage(langId))
 							redirectUrl = strings.ReplaceAll(redirectUrl, "{id}", strconv.FormatInt(int64(cat.Id), 10))
 							if qs := r.URL.RawQuery; qs != "" {
 								redirectUrl = redirectUrl + "?" + qs
@@ -135,8 +136,8 @@ var TopCategories = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request
 			var results = new(types.CategoryResults)
 			var err error
 			var response json.RawMessage
-			response, err = db.GetCachedTimeout(cacheKey+":data", time.Duration(cacheTtl), time.Duration(cacheTtl), func() ([]byte, error) {
-				bt, err := api.TopCategoriesRaw(config, langId, page, groupId)
+			response, err = db.GetCachedTimeout(cacheKey+":data"+excludeCacheSuffix(internal.ContentExcludeFor(config, internal.ExcludeTopCategories)), time.Duration(cacheTtl), time.Duration(cacheTtl), func() ([]byte, error) {
+				bt, err := api.TopCategoriesRaw(config, langId, page, groupId, internal.ContentExcludeFor(config, internal.ExcludeTopCategories))
 				return bt, err
 			}, nocache)
 			if err != nil {

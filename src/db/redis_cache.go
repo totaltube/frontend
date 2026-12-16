@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"net/http"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -52,11 +53,14 @@ func initRedis() {
 func closeRedis() {
 	redisShuttingDown.Store(true)
 
+	// rdb не обнуляем: фоновые записи кэша (cacheStoreBatchWorker), сессии и
+	// очистка читают rdb без блокировки, и nil посреди их вызова ронял процесс
+	// при выходе (PoolStats на nil). Закрытый клиент безопасно отвечает
+	// redis.ErrClosed.
 	if rdb != nil {
 		if err := rdb.Close(); err != nil {
 			log.Println(err)
 		}
-		rdb = nil
 	}
 
 	closeRedisCodec()
@@ -80,7 +84,7 @@ func redisGetBytes(key string) ([]byte, bool, error) {
 	defer cancel()
 	started := time.Now()
 	val, err := rdb.Get(ctx, key).Bytes()
-	if err == redis.Nil {
+	if err == redis.Nil || err == redis.ErrClosed {
 		return nil, false, nil
 	}
 	if err != nil {
@@ -124,6 +128,10 @@ func redisSetBytes(key string, data []byte, ttl time.Duration) error {
 	defer cancel()
 	started := time.Now()
 	err = rdb.Set(ctx, key, encoded, ttl).Err()
+	if err == redis.ErrClosed {
+		// Процесс завершается: запись в кэш просто пропускаем.
+		return nil
+	}
 	if err != nil {
 		stats := rdb.PoolStats()
 		log.Printf(
@@ -154,22 +162,35 @@ func redisKeyKind(key string) string {
 	return "unknown"
 }
 
-func GetAPINegativeCache(key string) bool {
+// GetAPINegativeCache returns the cached HTTP status, or zero on a miss.
+func GetAPINegativeCache(key string) int {
 	if key == "" {
-		return false
+		return 0
 	}
-	_, found, err := redisGetBytes(redisKey(redisKeyPrefixAPINegative, key))
-	if err != nil {
-		return false
+	data, found, err := redisGetBytes(redisKey(redisKeyPrefixAPINegative, key))
+	if err != nil || !found {
+		return 0
 	}
-	return found
+	return apiNegativeCacheStatus(data)
 }
 
-func SetAPINegativeCache(key string, ttl time.Duration) {
+func apiNegativeCacheStatus(data []byte) int {
+	if string(data) == "410" {
+		return http.StatusGone
+	}
+	// Legacy entries contain "1" and represent ordinary missing content.
+	return http.StatusNotFound
+}
+
+func SetAPINegativeCache(key string, status int, ttl time.Duration) {
 	if key == "" || ttl <= 0 {
 		return
 	}
-	_ = redisSetBytes(redisKey(redisKeyPrefixAPINegative, key), []byte("1"), ttl)
+	data := []byte("1")
+	if status == http.StatusGone {
+		data = []byte("410")
+	}
+	_ = redisSetBytes(redisKey(redisKeyPrefixAPINegative, key), data, ttl)
 }
 
 type cacheEnvelope struct {

@@ -44,6 +44,41 @@ func staticPagesFetchTestConfig(t *testing.T, handler http.HandlerFunc) *types.C
 	return config
 }
 
+// Группа стран доходит до миньона и когда country_group в контексте — значение
+// (обычная часть страницы), и когда функция ({% dynamic %}, кастомные маршруты).
+func TestFetchCountryGroup(t *testing.T) {
+	initPongo2FetchStaticPages(t)
+
+	var gotGroup string
+	config := staticPagesFetchTestConfig(t, func(w http.ResponseWriter, r *http.Request) {
+		gotGroup = r.URL.Query().Get("group_id")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"success":true,"value":{"total":0,"items":[]}}`))
+	})
+	tpl, err := pongo2.FromString(`{% fetch "static_pages", amount=2 %}{% endfetch %}`)
+	if err != nil {
+		t.Fatalf("parse template: %v", err)
+	}
+	for name, group := range map[string]any{
+		"value":    types.CountryGroup{Id: 123},
+		"function": func() types.CountryGroup { return types.CountryGroup{Id: 123} },
+	} {
+		gotGroup = ""
+		if _, err = tpl.Execute(pongo2.Context{
+			"config":        config,
+			"host":          "example.test",
+			"lang":          &types.Language{Id: "en"},
+			"nocache":       false,
+			"country_group": group,
+		}); err != nil {
+			t.Fatalf("%s: execute template: %v", name, err)
+		}
+		if gotGroup != "123" {
+			t.Fatalf("%s: group_id = %q, want 123", name, gotGroup)
+		}
+	}
+}
+
 func TestFetchStaticPages(t *testing.T) {
 	initPongo2FetchStaticPages(t)
 

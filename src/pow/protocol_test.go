@@ -108,12 +108,16 @@ func TestTamperedProofRejected(t *testing.T) {
 	ch := createChallenge(cfg, 8, "example.com", "/search/test", "q=1", "sess", now)
 	proof := createProof(cfg, ch.Payload, now)
 
-	// Bit flip inside the payload.
-	tampered := strings.Replace(proof, "A", "B", 1)
-	if tampered != proof {
-		if err := verifyProofToken(cfg, tampered, "example.com", "/search/test", "q=1", "sess", now); err == nil {
-			t.Fatal("tampered proof accepted")
-		}
+	// Flip a character inside the payload. Mutating an arbitrary base64
+	// character can hit unused trailing bits and decode to the same bytes.
+	parts := strings.SplitN(proof, ".", 2)
+	replacement := byte('A')
+	if parts[0][0] == replacement {
+		replacement = 'B'
+	}
+	tampered := string(replacement) + parts[0][1:] + "." + parts[1]
+	if err := verifyProofToken(cfg, tampered, "example.com", "/search/test", "q=1", "sess", now); err == nil {
+		t.Fatal("tampered proof accepted")
 	}
 	// Signature with a different secret.
 	other := testProtocolConfig()

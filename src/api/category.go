@@ -9,7 +9,7 @@ import (
 	"sersh.com/totaltube/frontend/types"
 )
 
-func Category(siteConfig *types.Config, lang string, categoryId int64, categorySlug string, page int64, groupId int64, additionalLanguages []string) (results *types.ContentResults, err error) {
+func Category(siteConfig *types.Config, lang string, categoryId int64, categorySlug string, page int64, groupId int64, additionalLanguages []string, exclude *types.ContentExclude) (results *types.ContentResults, err error) {
 	var response json.RawMessage
 	data := url.Values{
 		"id":       []string{strconv.FormatInt(categoryId, 10)},
@@ -21,6 +21,9 @@ func Category(siteConfig *types.Config, lang string, categoryId int64, categoryS
 	if len(additionalLanguages) > 0 {
 		data.Add("additional_languages", strings.Join(additionalLanguages, ","))
 	}
+	if p := exclude.Param(); p != "" {
+		data.Add("exclude", p)
+	}
 	response, err = Request(siteConfig, methodGet, uriCategory, data)
 	if err != nil {
 		return
@@ -30,7 +33,7 @@ func Category(siteConfig *types.Config, lang string, categoryId int64, categoryS
 	return
 }
 
-func CategoryRaw(siteConfig *types.Config, lang string, categoryId int64, categorySlug string, page int64, groupId int64, additionalLanguages []string) (response json.RawMessage, err error) {
+func CategoryRaw(siteConfig *types.Config, lang string, categoryId int64, categorySlug string, page int64, groupId int64, additionalLanguages []string, exclude *types.ContentExclude) (response json.RawMessage, err error) {
 	data := url.Values{
 		"id":       []string{strconv.FormatInt(categoryId, 10)},
 		"slug":     []string{categorySlug},
@@ -40,6 +43,9 @@ func CategoryRaw(siteConfig *types.Config, lang string, categoryId int64, catego
 	}
 	if len(additionalLanguages) > 0 {
 		data.Add("additional_languages", strings.Join(additionalLanguages, ","))
+	}
+	if p := exclude.Param(); p != "" {
+		data.Add("exclude", p)
 	}
 	response, err = Request(siteConfig, methodGet, uriCategory, data)
 	return

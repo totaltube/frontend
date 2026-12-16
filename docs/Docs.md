@@ -67,6 +67,19 @@ api_timeout = "5s" # API request timeout
 debug = false # Enable debug mode
 canonical_no_pagination = false # If true, canonical/alternate urls are without pagination
 frame_ancestors = ["*"] # Default frame ancestors for CSP (affects video embed page)
+toplist_thumb_formats = ["n", "m"] # Default thumb formats for toplist data given to trade scripts. Formats are tried in order, the first one present in the content is used. Sites may override it with their own toplist_thumb_formats
+models_min_content = 0 # Minimum number of content items a model must have to be listed and indexed. 0 disables. Models with a known count below it are hidden from lists/fetch/sitemap and get noindex; unknown counts stay included (fail-open) pending the backend's lazy baseline. Requires minion migration 29 before enabling; older backends ignore the floor. Sites may override it with their own models_min_content
+categories_min_content = 0 # Minimum number of site content items a category must have to be listed (categories list, get_categories_list, {% fetch "categories" %}, sitemap) and indexed (X-Robots-Tag: noindex, follow on the category page). 0 disables. Counts are per-site (what is actually visible after release/site-filter), lazily cached on the minion for 60 minutes; unknown counts are fail-open. Older minions ignore it. Sites may override it
+channels_min_content = 0 # Same as categories_min_content, for channels
+
+# Exclusions for index listings (requires updated minion; older minions ignore them). Sites may override each sub-table
+[exclude.top_content] # top content page (CTR index) and get_top_content
+categories = ["gay", "shemale"] # category slugs
+tags = [] # exact tags
+custom = ["no_index"] # keys of site boolean indexed custom fields; content where the field is true is excluded
+[exclude.popular] # popular page (/content sort=popular)
+[exclude.category] # category page popular listing and get_category_top
+[exclude.top_categories] # top categories page and get_top_categories: excludes the categories themselves and their thumbnail videos
 
 [frontend]
 sites_path = "sites" # Path to sites directory
@@ -440,6 +453,22 @@ The following global variables and functions are available within `cacheKey()`, 
     *   `bits`: PoW difficulty, clamped to `[8..28]`; higher means a slower solve. Defaults to `21` when missing.
     *   `ttl`: seconds the proof stays valid; `0` (default) limits the proof to the current click (a short floor window covers the solve round-trip). After solving, the browser is redirected back to the same URL with a signed one-time proof parameter.
     *   Signing key is `pow_secret` (alias `search_pow_secret`). If both are empty it is derived from `[frontend] secret_key`, then `api_secret`. Only if those are empty too does the gate fail open.
+*   **`is_se_bot()`**: Returns `true` when the request IP matches **baked-in** Googlebot / Bingbot / Yandex / Baidu CIDRs **or** the [sefinek crawlers list](https://raw.githubusercontent.com/sefinek/trusted-ips-whitelist/main/lists/all-crawlers-ips.json) **or** the minion whitelist. Matching is by IP, not User-Agent. Sefinek refreshes about once a day; if that URL is down the last successful snapshot stays in cache and the baked-in ranges still work. A lookup error returns `false` so a hiccup never skips the gate.
+    ```javascript
+    if (typeof is_se_bot === "function" && is_se_bot()) return
+    ```
+*   **`is_ai_bot()`**: Same IP match against [AI crawlers](https://raw.githubusercontent.com/sefinek/trusted-ips-whitelist/main/lists/all-ai-ips.json) (GPTBot, ChatGPT-User, Perplexity, ClaudeBot, …). Error → `false`.
+    ```javascript
+    if (typeof is_ai_bot === "function" && is_ai_bot()) return
+    ```
+*   **`is_monitoring_bot()`**: Same IP match against [monitoring probes](https://raw.githubusercontent.com/sefinek/trusted-ips-whitelist/main/lists/all-monitoring-ips.json) (UptimeRobot, Pingdom, StatusCake, …). Error → `false`.
+    ```javascript
+    if (typeof is_monitoring_bot === "function" && is_monitoring_bot()) return
+    ```
+*   **`is_infrastructure_bot()`**: Same IP match against [infrastructure IPs](https://raw.githubusercontent.com/sefinek/trusted-ips-whitelist/main/lists/all-infrastructure-ips.json) (DNS resolvers, CDNs, known platform ranges). Error → `false`.
+    ```javascript
+    if (typeof is_infrastructure_bot === "function" && is_infrastructure_bot()) return
+    ```
 *   **`log(...args)`**: A function for writing debug messages to the server log. Useful for troubleshooting custom route logic. Each call produces a log line prefixed with `custom-js`, hostname, language id, and current request URI. Accepts any number of arguments of any type (they will be printed via `fmt.Sprintln`).
     ```javascript
     function render() {
@@ -611,16 +640,73 @@ multi_language = true # true if this site is multilingual
 minify_html = false # if yes, html output from template will be minified (makes a little impact on server cpu usage)
 pagination_max_rendered_links = 15 # Maximum rendered page links, default 10
 models_per_page = 20 # Number of models per page on models page
+models_min_content = 30 # Minimum number of content items a model must have to appear in models lists, fetches and sitemap. Models with a known count below it are hidden and get X-Robots-Tag: noindex, follow; unknown counts stay included (fail-open). If omitted, inherits from global [general].models_min_content; 0 disables the threshold for this site
+categories_min_content = 5 # Site override of global [general].categories_min_content; 0 disables for this site
+channels_min_content = 5 # Site override of global [general].channels_min_content; 0 disables for this site
 content_related_amount = 20 # Number of related videos on content item page
 fake_video_page = true # Show fake video page for video links
 disable_categories_redirect = false # if true - redirect to category from top categories page based on referrer will be disabled.
 api_url = "" # if set, it will override minion api url in global config
 api_secret = "" # if set, it will override minion api secret in global config
+toplist_thumb_formats = ["n", "m"] # thumb formats for toplist data given to trade scripts. Formats are tried in order, the first one present in the content is used; when none of them is present, the content's first format is used. If omitted, inherits from global [general].toplist_thumb_formats
 languages_available = ["en", "ru"] # if set, it will override languages available for site limiting them to the list.
 languages_available_in_sitemap = ["en", "ru"] # if set, it will override languages available for sitemap.xml limiting them to the list. If not set, languages available for sitemap.xml will be the same as languages available for site.
 canonical_no_pagination = true # if omitted, inherits from global [general].canonical_no_pagination
 frame_ancestors = ["*"] # frame ancestors for CSP (affects video embed page). If omitted, inherits from global [general].frame_ancestors
 ```
+
+Model filtering uses one effective value: the site `[general].models_min_content` when set (including an explicit `0`), otherwise the global `[general].models_min_content`. The frontend resolves it centrally and sends `min_total` to the minion `models-list` API, so the models page, `get_models_list`, `{% fetch "models" %}` and the sitemap all share the same threshold. Cache keys include the effective threshold for rendered HTML, custom route caches, models fetches and the cached-search fast path, so a hot-reloaded site config applies without restarting the service or serving stale model lists. Model pages use the unfiltered `model_total` returned by the content API (not filtered result totals) to set `X-Robots-Tag: noindex, follow` when it is below the threshold; an unknown `model_total` stays indexable. Deploy and run minion migration 29 before enabling. The floor is fail-open: unknown model counts stay included/indexable pending the backend's lazy baseline, and an older backend without that migration does not apply it.
+
+Category and channel thresholds (`categories_min_content`, `channels_min_content`) resolve the same way and are sent as `min_total` to minion `categories-list` / `channels-list`. The minion counts content per category/channel in the site's Elasticsearch index with one terms aggregation, caches it in memory for 60 minutes (stale-while-revalidate, first request waits), and refreshes single entries from exact totals of visited category/channel pages. The filter is applied before pagination, so totals and pages match the site. Unknown or incomplete counts disable the filter (fail-open). Category pages use the unfiltered first-page total and channel pages the total without extra filters to set `X-Robots-Tag: noindex, follow` below the threshold; filtered views stay indexable. Rendered HTML, fetch and sitemap caches include these thresholds. The top-categories page is not filtered. Independently of thresholds, category and channel `Total` values in lists and info objects are per-site counts when the minion knows them, otherwise the minion-wide count.
+
+### Index listing exclusions (`[exclude]`)
+
+A site TOML may define the same `[exclude]` sub-tables as the global config:
+
+```toml
+[exclude.top_content]     # top content page (CTR index)
+categories = ["gay", "shemale"] # category slugs
+tags = []                 # exact tags
+custom = ["no_index"]     # keys of site boolean indexed custom fields; content where the field is true is excluded
+[exclude.popular]         # popular page (/content sort=popular)
+[exclude.category]        # category page popular listing (unfiltered category view)
+[exclude.top_categories]  # top categories: excludes the categories themselves and their thumbnail videos
+```
+
+Each page type resolves independently: the site sub-table when present (an empty table explicitly disables exclusions for that page type), otherwise the global one. Non-empty exclusions are sent to the minion as `exclude=<json>` (`{"categories":[...],"tags":[...],"custom":[...]}`); empty exclusions send nothing. Requires an updated minion; older minions ignore the parameter. The category page never excludes its own category (the minion ignores it). CTR first pages are re-filtered and backfilled by the minion, so they stay full. Rendered HTML and listing data cache keys get an `:excl=<hash>` suffix only when exclusions are configured.
+
+Template functions use the same defaults: `get_top_content` → `top_content`, `get_top_categories` → `top_categories`, `get_category_top` → `category`, `get_content` → none. Override per call with `"exclude_categories", "a,b"`, `"exclude_tags", "..."`, `"exclude_custom", "..."` (comma-separated; each replaces only its list, the other lists stay from the default) or disable with `"exclude", "none"`. Sitemap and toplist data are never filtered.
+
+Models expose numeric `Total`: the known count for the current site, otherwise the minion-wide total. `Total` is never nullable. Optional `SiteTotal` contains only a trusted site count (including zero); do not use fallback `Total` for SEO decisions. These fields also exist on short models in content responses and model entries in Related.
+
+To mark model links below the effective `models_min_content` threshold:
+
+```django
+<a href="{% link "model", slug=item.Slug, id=item.Id %}"{% if model_nofollow(item.SiteTotal) %} rel="nofollow"{% endif %}>{{ item.Title }}</a>
+<span>{{ item.Total }}</span>
+```
+
+Unknown site counts and threshold `0` leave links followed. The shipped theme applies this to model cards, footer model links and Related model links. Custom themes must add the attribute explicitly: `{% link %}` only generates the URL. This does not replace the destination page's `X-Robots-Tag: noindex, follow`. Update minion before frontend; existing API/HTML caches need expiry or refresh to populate the new fields.
+
+Categories and channels have the same helpers with their own thresholds: `category_nofollow(item.SiteTotal)` (`categories_min_content`) and `channel_nofollow(item.SiteTotal)` (`channels_min_content`). `SiteTotal` is set on category/channel list items, category and channel info, short categories in `content.Categories`, `content.Channel` and category/channel Related items; unknown counts leave links followed. Pass `SiteTotal`, not `Total`: the minion-wide fallback can be stale. Useful for links that do not come from already-filtered lists (video cards, content page taxonomies, top categories).
+
+`/_toplist_data.json` returns `thumbs` for each item alongside the existing `thumb` and optional `hires_thumb`:
+
+```json
+"thumbs": [
+  {"url": "https://thumbs.example.com/thumb-n.0.jpg", "width": 320, "height": 180},
+  {"url": "https://thumbs.example.com/thumb-n.0@2x.jpg", "width": 640, "height": 360}
+]
+```
+
+`thumbs` contains the selected frame in every available thumbnail format, in the order supplied by the API.
+Retina formats include a separate `@2x` URL with doubled pixel dimensions. Sizes come from the API's thumbnail format metadata.
+`toplist_thumb_formats` only selects `thumb` and `hires_thumb`; it does not restrict `thumbs`.
+When no formats are available, `thumbs` is an empty array. Consumers can select a URL by `width` and `height`.
+Existing cached responses may retain the previous shape for up to 30 minutes; use `?nocache=true` to refresh immediately.
+
+The optional `?lang=` query selects the language for the returned items and their URLs. On multilingual sites only languages the site actually serves (see `languages_available`) are accepted; an unsupported or missing `lang` falls back to `default_language`. On single-language sites (`multi_language = false`) the default language is always used.
+`content_data.url` uses the domain configured for the resolved language in `[language_domains]`, regardless of which host received the toplist request. Without a language-specific domain it uses the default language domain (or canonical domain), falling back to the request host when neither is configured. A `:dedicated` domain omits the language path prefix; an alias domain keeps the normal language route. Previously cached URLs may remain for up to 30 minutes; use `?lang=ru&nocache=true` to refresh immediately.
 
 Language-specific domains for alternates and sitemap:
 ```toml
@@ -666,6 +752,8 @@ last_videos_amount = 500 # num last videos links to place in sitemap
 static_pages_amount = 100 # num static page links to place in sitemap. Set 0 to disable static pages in sitemap.
 # for all these categories_amount, models_amount, static_pages_amount, etc.. if you set to 0, these links will not be added to sitemap.
 ```
+When `models_min_content` is enabled, the models sitemap contains only models that pass the threshold. Its page count, and the number of models sitemaps listed in the sitemap index, are based on the actual filtered model list rather than `models_amount`, so no empty trailing sitemap pages are emitted.
+
 In `[custom]` section you can define some custom options, which will be available in templates as config.Custom.your_option. Example:
 ```toml
 [custom] # Some custom configuration options available in template as config.Custom.your_option
@@ -696,7 +784,7 @@ search_pagination = "1 hour"
 
 In templates path you can define site templates with [django](https://django.readthedocs.io/en/1.7.x/topics/templates.html)-like syntax. Actually [pongo2](https://github.com/flosch/pongo2) go library is used. 
 Template names:
-* `404.twig` - for 404 errors
+* `404.twig` - for 404 errors; also used with HTTP 410 for content explicitly marked deleted by the minion. Unknown content remains HTTP 404. Existing positive page/API cache lifetimes still apply before a deletion is observed.
 * `500.twig` - for server errors
 * `category.twig` - for category page
 * `channel.twig` - for channel page
@@ -719,7 +807,7 @@ We recommend to place some other template files, which can contains some common 
 
 ## Pre-hooks (`extensions/prehook-*.js`) {#prehooks}
 
-A prehook runs **before** the normal route handler (and therefore before the page cache). It has the same JavaScript helpers as a custom route (`require_pow`, `is_se_bot`, `cookies`, `headers`, `fetch`, `cache`, `redirect`, `custom_send`, `add_header`, `set_cookie`, `trade_gate`, site `function-*.js` files) but **no template and no cache**.
+A prehook runs **before** the normal route handler (and therefore before the page cache). It has the same JavaScript helpers as a custom route (`require_pow`, `is_se_bot`, `is_ai_bot`, `is_monitoring_bot`, `is_infrastructure_bot`, `cookies`, `headers`, `fetch`, `cache`, `redirect`, `custom_send`, `add_header`, `set_cookie`, `trade_gate`, site `function-*.js` files) but **no template and no cache**.
 
 File naming:
 
@@ -891,6 +979,7 @@ this tag is used to generate link to some site page, based on route settings in 
 * `out` - boolean param. If true, link will go via out script to count the click to content or category (for CTR counting). Default false.
 * `with_trade` - boolean param. If true, link will go via trade script.
 * `full_url` - boolean param. If true, link will be generated as full url, with https://your-domain/ prefix. Default false.
+* `category`, `model`, `channel` - on the matching taxonomy route, accepts a full or short taxonomy object (value or pointer) and selects its slug for the target `lang`, e.g. `{% link "category", category=item, lang="ru" %}`. Current/alternate/canonical links and sitemap use the same selection automatically. Existing `slug=item.Slug` calls remain supported; use the object when linking to another language.
 * All other params will be treated as route named params or additional querystring params. If querystring params are with same names as in `[params]` section of `config.toml`, they will be replaced with corresponding values. 
 
 Examples of `link` tag:

@@ -5,9 +5,16 @@ type ToplistContentData struct {
 	ContentId int64  `json:"content_id"`    // optional
 	Url       string `json:"url,omitempty"` // optional
 }
+type ToplistThumb struct {
+	Url    string `json:"url"`
+	Width  int64  `json:"width"`
+	Height int64  `json:"height"`
+}
+
 type ToplistItem struct {
 	// params needed to display the content item as toplist item
 	Thumb                   string            `json:"thumb"`
+	Thumbs                  []ToplistThumb    `json:"thumbs"`
 	HiresThumb              string            `json:"hires_thumb,omitempty"`              // optional
 	Title                   string            `json:"title,omitempty"`                    // optional
 	Description             string            `json:"description,omitempty"`              // optional

@@ -53,7 +53,7 @@ var New = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 	durationTo, _ := strconv.ParseInt(r.URL.Query().Get(config.Params.DurationLt), 10, 64)
 	ip := r.Context().Value(types.ContextKeyIp).(string)
 	parsedIp := net.ParseIP(ip)
-	groupId := internal.DetectCountryGroup(parsedIp).Id
+	groupId := internal.RequestCountryGroup(r).Id
 	customContext := generateCustomContext(w, r, "new")
 	amount := config.General.DefaultResultsPerPage
 	cacheKey := "new:" + helpers.Md5Hash(
@@ -125,7 +125,7 @@ var New = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		}, w, r)
 	if err != nil {
 		if strings.Contains(err.Error(), "gone") || (page > 1 && strings.Contains(err.Error(), "not found")) {
-			RedirectToPage1(w, r, "new")
+			Output404(w, r, "page not found")
 			return
 		}
 		if strings.Contains(err.Error(), "not found") {

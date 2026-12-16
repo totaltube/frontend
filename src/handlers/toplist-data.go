@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -29,15 +28,9 @@ var ToplistData = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) 
 	query := r.URL.Query().Get("query")
 	lang := r.URL.Query().Get("lang")
 	noParams := (query == "") && (lang == "")
-	if lang == "" {
-		lang = config.General.DefaultLanguage
-	}
-	lang = strings.ToLower(strings.Split(lang, "-")[0])
-	if lang == "zh" {
-		lang = "zh-Hans"
-	}
-	ip := r.Context().Value(types.ContextKeyIp).(string)
-	groupId := internal.DetectCountryGroup(net.ParseIP(ip)).Id
+	lang = normalizeToplistLanguage(config, lang)
+	contentHost := toplistHostForLanguage(config, lang, hostName)
+	groupId := internal.RequestCountryGroup(r).Id
 	var additionalLanguages []string
 	/*if noParams {
 		additionalLanguages = lo.Map(internal.GetLanguages(config), func(language types.Language, _ int) string {
@@ -55,11 +48,7 @@ var ToplistData = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) 
 		if item.Description != nil {
 			description = *item.Description
 		}
-		thumb := item.Thumb()
-		hiresThumb := item.HiresThumb()
-		if hiresThumb == thumb {
-			hiresThumb = ""
-		}
+		thumb, hiresThumb := toplistThumbs(item, config.General.ToplistThumbFormats)
 		category := "default"
 		if len(item.Categories) > 0 {
 			category = item.Categories[0].Slug
@@ -76,10 +65,11 @@ var ToplistData = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) 
 			TitleTranslations:       item.TitleTranslations,
 			DescriptionTranslations: item.DescriptionTranslations,
 			Thumb:                   thumb,
+			Thumbs:                  toplistThumbVariants(item),
 			HiresThumb:              hiresThumb,
 			ContentData: types.ToplistContentData{
 				ContentId: item.Id,
-				Url:       site.GetLink("content-item", config, hostName, lang, false, args...),
+				Url:       site.GetLink("content-item", config, contentHost, lang, false, args...),
 			},
 		}
 	}
@@ -158,6 +148,64 @@ var ToplistData = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) 
 	_, _ = w.Write(result)
 })
 
+// normalizeToplistLanguage resolves the requested toplist language against the
+// site configuration. Single-language sites always use the default language, and
+// multilingual sites accept only languages the site actually serves, falling back
+// to the default language for anything else.
+func normalizeToplistLanguage(config *types.Config, lang string) string {
+	if !config.General.MultiLanguage {
+		return config.General.DefaultLanguage
+	}
+	lang = strings.ToLower(strings.Split(lang, "-")[0])
+	if lang == "zh" {
+		lang = "zh-Hans"
+	}
+	for _, available := range internal.GetLanguages(config) {
+		if available.Id == lang {
+			return lang
+		}
+	}
+	return config.General.DefaultLanguage
+}
+
+// toplistThumbs builds thumb urls for the toplist data exchange. Formats from the list
+// are tried in order, the first format present in the item wins. When none of the listed
+// formats is present (or the list is empty), the item's first format is used.
+func toplistThumbs(item *types.ContentResult, formats []string) (thumb, hiresThumb string) {
+	thumb = item.Thumb(formats...)
+	hiresThumb = item.HiresThumb(formats...)
+	if hiresThumb == thumb {
+		hiresThumb = ""
+	}
+	return
+}
+
+// toplistThumbVariants includes every format for the selected frame, including retina sizes.
+func toplistThumbVariants(item *types.ContentResult) []types.ToplistThumb {
+	count := len(item.ThumbFormats)
+	for _, format := range item.ThumbFormats {
+		if format.Retina {
+			count++
+		}
+	}
+	thumbs := make([]types.ToplistThumb, 0, count)
+	for _, format := range item.ThumbFormats {
+		thumbs = append(thumbs, types.ToplistThumb{
+			Url:    item.Thumb(format.Name),
+			Width:  format.Width,
+			Height: format.Height,
+		})
+		if format.Retina {
+			thumbs = append(thumbs, types.ToplistThumb{
+				Url:    item.HiresThumb(format.Name),
+				Width:  format.Width * 2,
+				Height: format.Height * 2,
+			})
+		}
+	}
+	return thumbs
+}
+
 func buildToplistLanguageLinks(config *types.Config, fallbackHost string) map[string]string {
 	route := config.General.RouteForToplistLanguageLinks
 	if route == "" {
@@ -178,7 +226,6 @@ func buildToplistLanguageLinks(config *types.Config, fallbackHost string) map[st
 	if len(languages) == 0 {
 		return nil
 	}
-	defaultTarget, _ := internal.GetDefaultLanguageDomainTarget(config)
 	languageLinks := make(map[string]string, len(languages))
 	for _, language := range languages {
 		if language.Id == "" {
@@ -188,19 +235,8 @@ func buildToplistLanguageLinks(config *types.Config, fallbackHost string) map[st
 		if config.General.NoRedirectDefaultLanguage && language.Id == config.General.DefaultLanguage {
 			changeLangLink = false
 		}
-		hostForLink := strings.TrimSpace(fallbackHost)
+		hostForLink := toplistHostForLanguage(config, language.Id, fallbackHost)
 		domainValue := strings.TrimSpace(config.LanguageDomains[language.Id])
-		if domainValue != "" {
-			if target, ok := internal.ParseLanguageDomainTarget(domainValue); ok {
-				hostForLink = target.Host
-			} else {
-				hostForLink = internal.NormalizeHost(domainValue)
-			}
-		} else if defaultTarget != nil && defaultTarget.Host != "" {
-			hostForLink = defaultTarget.Host
-		} else if hostForLink == "" {
-			hostForLink = config.Hostname
-		}
 		if hostForLink == "" {
 			continue
 		}
@@ -226,4 +262,20 @@ func buildToplistLanguageLinks(config *types.Config, fallbackHost string) map[st
 		return nil
 	}
 	return languageLinks
+}
+
+func toplistHostForLanguage(config *types.Config, lang, fallbackHost string) string {
+	if domainValue := strings.TrimSpace(config.LanguageDomains[lang]); domainValue != "" {
+		if target, ok := internal.ParseLanguageDomainTarget(domainValue); ok {
+			return target.Host
+		}
+		return internal.NormalizeHost(domainValue)
+	}
+	if target, ok := internal.GetDefaultLanguageDomainTarget(config); ok && target.Host != "" {
+		return target.Host
+	}
+	if host := strings.TrimSpace(fallbackHost); host != "" {
+		return host
+	}
+	return config.Hostname
 }

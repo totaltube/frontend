@@ -314,14 +314,16 @@ func GetCachedTimeout(
 
 		// 2. Сразу читаем из кэша, если bypassCache = false
 		if !bypassCache {
+			// L0 first: it holds the latest local render that may not be flushed
+			// to Redis yet (e.g. right after ?nocache=1), so it is never older.
+			if data, ok := getL0(cacheKey); ok {
+				return data, nil
+			}
+
 			if data, found, expired := redisGetPageCache(cacheKey); found {
 				if expired {
 					triggerAsyncRecreate(cacheKey, timeout, extendedTimeout, recreate)
 				}
-				return data, nil
-			}
-
-			if data, ok := getL0(cacheKey); ok {
 				return data, nil
 			}
 
@@ -414,12 +416,12 @@ func GetCachedOnly(cacheKey string) (result []byte, found bool, expired bool, er
 	key := []byte(cachePrefix + cacheKey)
 	expireKey := []byte(cachePrefix + "_exp_" + cacheKey)
 
-	if data, found, expired := redisGetPageCache(cacheKey); found {
-		return data, true, expired, nil
-	}
-
 	if data, ok := getL0(cacheKey); ok {
 		return data, true, false, nil
+	}
+
+	if data, found, expired := redisGetPageCache(cacheKey); found {
+		return data, true, expired, nil
 	}
 
 	result, _, _, found, expired, err = readFromBadgerCache(key, expireKey)

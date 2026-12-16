@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"io/ioutil"
 	"log"
 	"os"
 	"path/filepath"
@@ -21,57 +20,38 @@ import (
 var rebuildSCSSMutex sync.Mutex
 var cssMinifier *minify.M
 
-func compileSCSS(entry string, outFile string, path string, config *types.Config) error {
-	outDir := filepath.Dir(outFile)
+// compileSCSS compiles entry into memory; outDir is used only for image build paths.
+func compileSCSS(entry string, outDir string, path string, config *types.Config) ([]byte, error) {
 	reader, err := os.Open(entry)
 	if err != nil {
-		return fmt.Errorf("can't open scss entry file %s: %s", entry, err.Error())
+		return nil, fmt.Errorf("can't open scss entry file %s: %s", entry, err.Error())
 	}
 	defer reader.Close()
-	if err := os.MkdirAll(outDir, 0755); err != nil {
-		return fmt.Errorf("can't create out directory %s for compiled css: %s", outDir, err.Error())
-	}
-	writer, err := os.OpenFile(outFile, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
-	if err != nil {
-		return fmt.Errorf("can't create file for compiled css output: %s", err.Error())
-	}
-	defer writer.Close()
-	compilation, err := libsass.New(writer, reader,
+	var out bytes.Buffer
+	compilation, err := libsass.New(&out, reader,
 		libsass.IncludePaths([]string{path}),
 		libsass.ImgDir(filepath.Join(path, config.Scss.ImagesPath)),
 		libsass.ImgBuildDir(filepath.Join(outDir, config.Scss.ImagesPath)),
 	)
-
 	if err != nil {
-		return fmt.Errorf("error compiling scss %s: %s", entry, err.Error())
+		return nil, fmt.Errorf("error compiling scss %s: %s", entry, err.Error())
 	}
 	if err := compilation.Run(); err != nil {
-		return fmt.Errorf("error compiling scss %s: %s", entry, err.Error())
+		return nil, fmt.Errorf("error compiling scss %s: %s", entry, err.Error())
 	}
-	return nil
+	return out.Bytes(), nil
 }
 
-func minifyCSSFile(outFile string) error {
+func minifyCSS(data []byte) ([]byte, error) {
 	if cssMinifier == nil {
 		cssMinifier = minify.New()
 		cssMinifier.AddFunc("text/css", css.Minify)
 	}
-	fi, err := os.Stat(outFile)
-	if err != nil {
-		return errors.New("out file read error: " + err.Error())
+	out := bytes.NewBuffer(make([]byte, 0, len(data)))
+	if err := cssMinifier.Minify("text/css", out, bytes.NewReader(data)); err != nil {
+		return nil, err
 	}
-	var outMinified = bytes.NewBuffer(make([]byte, 0, fi.Size()))
-	r, _ := os.Open(outFile)
-	if err := cssMinifier.Minify("text/css", outMinified, r); err != nil {
-		r.Close()
-		return errors.New("can't minify " + outFile + ": " + err.Error())
-	}
-	r.Close()
-	err = ioutil.WriteFile(outFile, outMinified.Bytes(), 0644)
-	if err != nil {
-		return errors.New("can't write minified version of css file: " + err.Error())
-	}
-	return nil
+	return out.Bytes(), nil
 }
 
 func RebuildSCSS(path string, config *types.Config) error {
@@ -81,26 +61,12 @@ func RebuildSCSS(path string, config *types.Config) error {
 	if commentsEntry != "" {
 		commentsPath := filepath.Join(path, commentsEntry)
 		if _, err := os.Stat(commentsPath); err == nil {
-			tmpFile, err := os.CreateTemp("", "comments-theme-*.css")
+			cssBytes, err := compileSCSS(commentsPath, os.TempDir(), path, config)
 			if err != nil {
 				log.Println(err)
 				return err
 			}
-			tmpFilePath := tmpFile.Name()
-			tmpFile.Close()
-			defer os.Remove(tmpFilePath)
-
-			if err := compileSCSS(commentsPath, tmpFilePath, path, config); err != nil {
-				log.Println(err)
-				return err
-			}
-
-			cssBytes, err := ioutil.ReadFile(tmpFilePath)
-			if err == nil {
-				go internal.SyncCommentsThemeConfig(config.Hostname, string(cssBytes))
-			} else {
-				log.Println("error reading compiled comments css:", err)
-			}
+			go internal.SyncCommentsThemeConfig(config.Hostname, string(cssBytes))
 		} else if !os.IsNotExist(err) {
 			log.Println(err)
 			return err
@@ -112,16 +78,26 @@ func RebuildSCSS(path string, config *types.Config) error {
 		outName := strings.TrimSuffix(entryBase, filepath.Ext(entryBase)) + ".css"
 		outDir := filepath.Join(path, "../public", config.Scss.Destination)
 		outFile := filepath.Join(outDir, outName)
-		err := compileSCSS(entry, outFile, path, config)
+		if err := os.MkdirAll(outDir, 0755); err != nil {
+			return fmt.Errorf("can't create out directory %s for compiled css: %s", outDir, err.Error())
+		}
+		cssBytes, err := compileSCSS(entry, outDir, path, config)
 		if err != nil {
 			log.Println(err)
 			return err
 		}
-
 		if config.Scss.Minify {
-			if err := minifyCSSFile(outFile); err != nil {
-				return err
+			if cssBytes, err = minifyCSS(cssBytes); err != nil {
+				return errors.New("can't minify " + outFile + ": " + err.Error())
 			}
+		}
+		// ponytail: an empty result is treated as a failed build so the previous CSS keeps being served;
+		// an entry that legitimately compiles to nothing would need an explicit opt-out.
+		if len(bytes.TrimSpace(cssBytes)) == 0 {
+			return fmt.Errorf("compiled css for %s is empty, keeping previous %s", entry, outFile)
+		}
+		if err := writeFileAtomic(outFile, cssBytes, 0644); err != nil {
+			return fmt.Errorf("can't write compiled css %s: %s", outFile, err.Error())
 		}
 	}
 	return nil

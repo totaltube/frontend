@@ -3,7 +3,6 @@ package handlers
 import (
 	"context"
 	"log"
-	"net"
 	"net/http"
 	"net/url"
 	"path"
@@ -329,8 +328,7 @@ func LangHandlersWithWrapper(hr *chi.Mux, route string, siteConfig *types.Config
 				redirectUri = strings.ReplaceAll(requestLangTemplate, "{lang}", lang.Id)
 			}
 
-			ip := r.Context().Value(types.ContextKeyIp).(string)
-			groupId := internal.DetectCountryGroup(net.ParseIP(ip)).Id
+			groupId := internal.RequestCountryGroup(r).Id
 			if ref := r.Header.Get("Referer"); ref != "" && !config.General.DisableCategoriesRedirect {
 				if u, err := url.Parse(ref); err == nil &&
 					strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.") != hostName &&
@@ -349,7 +347,7 @@ func LangHandlersWithWrapper(hr *chi.Mux, route string, siteConfig *types.Config
 							for _, t := range tags {
 								if strings.Contains(s, t) {
 									redirectUrl := strings.ReplaceAll(redirectUri, "{route}", config.Routes.Category)
-									redirectUrl = strings.ReplaceAll(redirectUrl, "{slug}", cat.Slug)
+									redirectUrl = strings.ReplaceAll(redirectUrl, "{slug}", cat.SlugForLanguage(lang.Id))
 									catId := int64(cat.Id)
 									if config.Routes.IdXorKey > 0 {
 										catId = catId ^ config.Routes.IdXorKey

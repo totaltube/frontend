@@ -3,7 +3,6 @@ package handlers
 import (
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
 	"strconv"
 	"time"
@@ -37,9 +36,7 @@ var StaticPages = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) 
 	if amount <= 0 {
 		amount = 20
 	}
-	ip := r.Context().Value(types.ContextKeyIp).(string)
-	parsedIp := net.ParseIP(ip)
-	groupId := internal.DetectCountryGroup(parsedIp).Id
+	groupId := internal.RequestCountryGroup(r).Id
 	customContext := generateCustomContext(w, r, "static-pages")
 	cacheKey := "static-pages:" + helpers.Md5Hash(
 		fmt.Sprintf("%s:%s:%d:%s:%s:%d:%d",

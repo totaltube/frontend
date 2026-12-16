@@ -71,12 +71,20 @@ var Model = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 	durationFrom, _ := strconv.ParseInt(r.URL.Query().Get(config.Params.DurationGte), 10, 64)
 	durationTo, _ := strconv.ParseInt(r.URL.Query().Get(config.Params.DurationLt), 10, 64)
 	ip := r.Context().Value(types.ContextKeyIp).(string)
-	groupId := internal.DetectCountryGroup(net.ParseIP(ip)).Id
+	groupId := internal.RequestCountryGroup(r).Id
 	// Редирект на канонический URL, если миньон разрезолвил алиас в canonical slug через old_slugs
 	if modelSlug != "" {
 		miResult, _, miErr := api.ModelInfo(config, langId, modelId, modelSlug, groupId)
+		if miErr != nil && strings.Contains(miErr.Error(), "not found") {
+			Output404(w, r, "model not found")
+			return
+		}
 		if miErr == nil && miResult != nil && miResult.Slug != "" && miResult.Slug != modelSlug {
-			link := site.GetLink("model", config, hostName, langId, false, "slug", miResult.Slug, "id", miResult.Id, "page", page)
+			linkArgs := []any{"slug", miResult.Slug, "id", miResult.Id}
+			if page > 1 {
+				linkArgs = append(linkArgs, "page", page)
+			}
+			link := site.GetLink("model", config, hostName, langId, false, linkArgs...)
 			parsedLink, parseErr := url.Parse(link)
 			if parseErr == nil {
 				q := parsedLink.Query()
@@ -118,11 +126,12 @@ var Model = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	var contentResults *types.ContentResults
 	parsed, err := site.ParseTemplate("model", path, config, customContext, nocache, cacheKey, time.Duration(cacheTtl),
 		func() (pongo2.Context, error) {
 			ctx := pongo2.Context{}
 			// getting category information from cache or from api
-			modelInfoCacheKey := fmt.Sprintf("in:minfo:%d:%s:%s", modelId, modelSlug, langId)
+			modelInfoCacheKey := fmt.Sprintf("in:minfo:%s:%d:%s:%s", hostName, modelId, modelSlug, langId)
 			modelInfoCacheTtl := time.Hour*24 + time.Duration(rand.Intn(3600*6))*time.Second
 			modelInfoCached, err := db.GetCachedTimeout(modelInfoCacheKey, modelInfoCacheTtl, time.Hour*4, func() ([]byte, error) {
 				_, rawResponse, err := api.ModelInfo(config, langId, modelId, modelSlug, groupId)
@@ -169,6 +178,11 @@ var Model = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if len(results.Items) == 0 && page > 1 {
 				return ctx, fmt.Errorf("gone")
 			}
+			contentResults = results
+			if results.ModelTotal != nil {
+				modelInfo.Total = *results.ModelTotal
+				modelInfo.SiteTotal = results.ModelTotal
+			}
 			ctx["model"] = modelInfo
 			ctx["content"] = results
 			ctx["total"] = results.Total
@@ -180,7 +194,7 @@ var Model = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		}, w, r)
 	if err != nil {
 		if strings.Contains(err.Error(), "gone") || (page > 1 && strings.Contains(err.Error(), "not found")) {
-			RedirectToPage1(w, r, "model", "slug", modelSlug, "id", modelId)
+			Output404(w, r, "page not found")
 			return
 		}
 		if strings.Contains(err.Error(), "not found") {
@@ -207,5 +221,51 @@ var Model = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 	if middlewares.HeadersSent(w) {
 		return
 	}
+	if modelBelowMinContent(config, contentResults) {
+		setModelNoindexHeader(w)
+	}
 	render.HTML(w, r, string(parsed))
 })
+
+// modelBelowMinContent reports whether the requested model has fewer content
+// items than the configured minimum. Unknown counts are never treated as below
+// the threshold, and a disabled (zero) threshold keeps the page indexable.
+func modelBelowMinContent(config *types.Config, results *types.ContentResults) bool {
+	minContent := internal.ModelsMinContent(config)
+	if minContent <= 0 || results == nil || results.ModelTotal == nil {
+		return false
+	}
+	return *results.ModelTotal < int64(minContent)
+}
+
+// setModelNoindexHeader adds noindex without weakening directives already set
+// by hooks. When no header exists it sets the standard noindex, follow value;
+// otherwise it preserves every existing value and adds a separate unscoped
+// noindex unless an unscoped noindex is already present. A scoped value such
+// as "googlebot: noindex" does not cover other crawlers.
+func setModelNoindexHeader(w http.ResponseWriter) {
+	values := w.Header().Values("X-Robots-Tag")
+	if len(values) == 0 {
+		w.Header().Set("X-Robots-Tag", "noindex, follow")
+		return
+	}
+	for _, value := range values {
+		if headerValueScoped(value) {
+			continue
+		}
+		for _, directive := range strings.Split(value, ",") {
+			if strings.EqualFold(strings.TrimSpace(directive), "noindex") {
+				return
+			}
+		}
+	}
+	w.Header().Add("X-Robots-Tag", "noindex")
+}
+
+// headerValueScoped reports whether a robots header value starts with a
+// user-agent scope. Treating parameterized directives as scoped is safe: it can
+// only add a redundant unscoped noindex, never skip the required one.
+func headerValueScoped(value string) bool {
+	first, _, _ := strings.Cut(value, ",")
+	return strings.Contains(first, ":")
+}

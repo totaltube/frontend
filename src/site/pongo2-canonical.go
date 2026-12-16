@@ -52,6 +52,27 @@ func getCanonical(ctx pongo2.Context, page int64, q ...url.Values) string {
 			route = strings.ReplaceAll(route, "{page}", "1")
 		}
 	}
+	if category, ok := ctx["category"].(*types.CategoryResult); ok && category != nil {
+		slug := category.SlugForLanguage(langId)
+		route = strings.ReplaceAll(route, "{slug}", slug)
+		if alternateQuery.Has(config.Params.CategorySlug) {
+			alternateQuery.Set(config.Params.CategorySlug, slug)
+		}
+	}
+	if model, ok := ctx["model"].(*types.ModelResult); ok && model != nil {
+		slug := model.SlugForLanguage(langId)
+		route = strings.ReplaceAll(route, "{slug}", slug)
+		if alternateQuery.Has(config.Params.ModelSlug) {
+			alternateQuery.Set(config.Params.ModelSlug, slug)
+		}
+	}
+	if channel, ok := ctx["channel"].(*types.ChannelResult); ok && channel != nil {
+		slug := channel.SlugForLanguage(langId)
+		route = strings.ReplaceAll(route, "{slug}", slug)
+		if alternateQuery.Has(config.Params.ChannelSlug) {
+			alternateQuery.Set(config.Params.ChannelSlug, slug)
+		}
+	}
 	if params, ok := ctx["params"].(map[string]string); ok {
 		for paramKey, paramValue := range params {
 			route = strings.ReplaceAll(route, "{"+paramKey+"}", paramValue)

@@ -34,6 +34,7 @@ type (
 		Translations  map[string]map[string]string `toml:"translations"`
 		Custom        map[string]string            `toml:"custom"`
 		AiTranslate   AiTranslateConfig            `toml:"ai_translate"`
+		Exclude       types.ConfigExclude          `toml:"exclude"`
 	}
 	AiTranslateConfig struct {
 		ApiBase      string  `toml:"api_base"`
@@ -71,6 +72,10 @@ type (
 		GeoipUrl                           string                        `toml:"geoip_url"`
 		Development                        bool                          `toml:"development"`
 		ToplistDataUrl                     string                        `toml:"toplist_data_url"`
+		ModelsMinContent                   int                           `toml:"models_min_content"`     // minimum content count for a model to be listed/indexed; 0 disables
+		CategoriesMinContent               int                           `toml:"categories_min_content"` // minimum site content count for a category to be listed/indexed; 0 disables
+		ChannelsMinContent                 int                           `toml:"channels_min_content"`   // minimum site content count for a channel to be listed/indexed; 0 disables
+		ToplistThumbFormats                []string                      `toml:"toplist_thumb_formats"`
 		DefaultBlackholeRoute              string                        `toml:"default_blackhole_route"`
 		CheckForBots                       bool                          `toml:"check_for_bots"`
 		EnableAccessLog                    bool                          `toml:"enable_access_log"`
@@ -211,8 +216,8 @@ func InitConfig(configPath string) {
 			RecreateWorkers:            50,
 			InnerRecreateWorkers:       50,
 			BadgerReadConcurrency:      64,
-			MaxInflightRequests:        400,
-			MaxInflightBacklog:         5000,
+			MaxInflightRequests:        3000,
+			MaxInflightBacklog:         10000,
 			MaxInflightBacklogTimeout:  types.Duration(time.Second * 20),
 			ThrottleLowPriorityBacklog: 1000,
 			ThrottleLowPriorityTimeout: types.Duration(time.Second * 10),
@@ -358,6 +363,84 @@ Guidelines:
 	}
 	CompileFastRejectPatterns()
 	NormalizeSearchPowConfig()
+}
+
+// ModelsMinContent returns the effective minimum amount of content a model
+// must have to be listed and indexed. A nil site value inherits the global
+// setting; an explicit site value (including 0) overrides it. Negative values
+// are treated as disabled.
+func ModelsMinContent(siteConfig *types.Config) int {
+	var site *int
+	if siteConfig != nil {
+		site = siteConfig.General.ModelsMinContent
+	}
+	return effectiveMinContent(Config.General.ModelsMinContent, site)
+}
+
+// CategoriesMinContent — эффективный порог categories_min_content (см. ModelsMinContent).
+func CategoriesMinContent(siteConfig *types.Config) int {
+	var site *int
+	if siteConfig != nil {
+		site = siteConfig.General.CategoriesMinContent
+	}
+	return effectiveMinContent(Config.General.CategoriesMinContent, site)
+}
+
+// ChannelsMinContent — эффективный порог channels_min_content (см. ModelsMinContent).
+func ChannelsMinContent(siteConfig *types.Config) int {
+	var site *int
+	if siteConfig != nil {
+		site = siteConfig.General.ChannelsMinContent
+	}
+	return effectiveMinContent(Config.General.ChannelsMinContent, site)
+}
+
+// Типы страниц для секции [exclude].
+const (
+	ExcludeTopContent    = "top_content"
+	ExcludePopular       = "popular"
+	ExcludeCategory      = "category"
+	ExcludeTopCategories = "top_categories"
+)
+
+// ContentExcludeFor — эффективные исключения для типа страницы: секция сайта, если задана
+// (даже пустая — явное отключение), иначе глобальная. Возвращает nil, если исключать нечего.
+func ContentExcludeFor(siteConfig *types.Config, pageType string) *types.ContentExclude {
+	pick := func(c *types.ConfigExclude) *types.ContentExclude {
+		switch pageType {
+		case ExcludeTopContent:
+			return c.TopContent
+		case ExcludePopular:
+			return c.Popular
+		case ExcludeCategory:
+			return c.Category
+		case ExcludeTopCategories:
+			return c.TopCategories
+		}
+		return nil
+	}
+	var e *types.ContentExclude
+	if siteConfig != nil {
+		e = pick(&siteConfig.Exclude)
+	}
+	if e == nil && Config != nil {
+		e = pick(&Config.Exclude)
+	}
+	if e.IsEmpty() {
+		return nil
+	}
+	return e
+}
+
+func effectiveMinContent(global int, site *int) int {
+	minContent := global
+	if site != nil {
+		minContent = *site
+	}
+	if minContent < 0 {
+		return 0
+	}
+	return minContent
 }
 
 // NormalizeSearchPowConfig validates and normalizes the global search PoW

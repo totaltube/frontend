@@ -10,4 +10,5 @@ const (
 	ContextKeyHostName           ContextKey = "hostName"
 	ContextKeyCustomTemplateName ContextKey = "custom_template_name"
 	ContextKeyIp                 ContextKey = "ip"
+	ContextKeyCountryGroupMemo   ContextKey = "country_group_memo"
 )

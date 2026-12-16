@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -42,8 +41,7 @@ var StaticPage = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id = id ^ config.Routes.IdXorKey
 	}
 
-	ip := r.Context().Value(types.ContextKeyIp).(string)
-	groupId := internal.DetectCountryGroup(net.ParseIP(ip)).Id
+	groupId := internal.RequestCountryGroup(r).Id
 	additionalLanguages := make([]string, 0)
 	for _, language := range internal.GetLanguages(config) {
 		if language.Id != "" && language.Id != langId {

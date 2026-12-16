@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"log"
-	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -25,6 +24,7 @@ type countInfo struct {
 	contentId     int64
 	countView     bool
 	ip            string
+	groupId       int64 // группа стран определяется при постановке в очередь: воркеру нужен запрос
 	countType     types.CountType
 	countThumbId  int64
 	countPosition int64
@@ -161,7 +161,7 @@ func buildCountInfoFromRequest(r *http.Request) (countInfo, bool) {
 		countView, _ = strconv.ParseBool(r.URL.Query().Get(config.Params.CountView))
 	}
 
-	return normalizeCountInfo(
+	info, ok := normalizeCountInfo(
 		config,
 		hostName,
 		ip,
@@ -172,6 +172,10 @@ func buildCountInfoFromRequest(r *http.Request) (countInfo, bool) {
 		parseCountThumbId(r.URL.Query().Get(config.Params.CountThumbId)),
 		parseCountPosition(r.URL.Query().Get(config.Params.CountPosition)),
 	)
+	if ok {
+		info.groupId = internal.RequestCountryGroup(r).Id
+	}
+	return info, ok
 }
 
 func buildCountInfoFromRotation(rotationParams rotationParams, config *types.Config, hostName, ip, userAgent string) (countInfo, bool) {
@@ -256,7 +260,7 @@ func doCount() {
 			var ip = info.ip
 			sess := db.GetSession(ip)
 			defer db.SaveSession(ip, sess)
-			groupId := internal.DetectCountryGroup(net.ParseIP(ip)).Id
+			groupId := info.groupId
 			var countId int64
 			var countViewType string
 			switch info.countType {

@@ -34,7 +34,7 @@ func TryServeCachedSearch(w http.ResponseWriter, r *http.Request) pow.CachedSear
 		// The Search handler 404s here; let the normal PoW flow decide.
 		return pow.CachedSearchMiss
 	}
-	cachedHTML, found, expired, err := db.GetCachedOnly(req.CacheKey)
+	cachedHTML, found, expired, err := db.GetCachedOnly(site.HTMLCacheKey(req.CacheKey, config))
 	if err != nil {
 		return pow.CachedSearchError
 	}

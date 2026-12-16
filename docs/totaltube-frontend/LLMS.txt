@@ -57,6 +57,7 @@ api_timeout = "5s"
 debug = false
 canonical_no_pagination = false
 frame_ancestors = ["*"]
+toplist_thumb_formats = ["n", "m"] # thumb formats for toplist data given to trade scripts, sites may override
 
 [frontend]
 sites_path = "sites"
@@ -637,6 +638,7 @@ Returned by content list helpers and content fetches.
 - `Items` array of `ContentResult`.
 - `Title` string - title for category/model/channel-filtered result.
 - `Related` array of `RelatedItem`.
+- `ModelTotal` integer or null - unfiltered content count for the requested model, independent of request filters; `null` when unknown. Used by model pages for `X-Robots-Tag: noindex, follow` under `models_min_content`; unknown counts remain indexable (fail-open).
 
 ### ContentResult
 

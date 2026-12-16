@@ -149,14 +149,14 @@ var Sitemap = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				}
 				for _, item := range items[start:end] {
 					route := urlSet.CreateElement("url")
-					route.CreateElement("loc").CreateText("https://" + hostName + site.GetLink("category", config, hostName, config.General.DefaultLanguage, false, "slug", item.Slug, "id", item.Id))
+					route.CreateElement("loc").CreateText("https://" + hostName + site.GetLink("category", config, hostName, config.General.DefaultLanguage, false, "category", item))
 					if config.General.MultiLanguage {
 						// x-default should point to the configured default domain or main Hostname
 						defaultHost := config.Hostname
 						if target, ok := internal.GetDefaultLanguageDomainTarget(config); ok {
 							defaultHost = target.Host
 						}
-						xdefHref := "https://" + defaultHost + site.GetLink("category", config, defaultHost, config.General.DefaultLanguage, false, "slug", item.Slug, "id", item.Id)
+						xdefHref := "https://" + defaultHost + site.GetLink("category", config, defaultHost, config.General.DefaultLanguage, false, "category", item)
 						xdef := route.CreateElement("xhtml:link")
 						xdef.CreateAttr("rel", "alternate")
 						xdef.CreateAttr("hreflang", "x-default")
@@ -173,7 +173,7 @@ var Sitemap = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 									hostname = d
 								}
 							}
-							var args = []any{"slug", item.Slug, "id", item.Id}
+							var args = []any{"category", item}
 							if isDedicated {
 								args = append(args, "is_dedicated", true)
 							}
@@ -204,12 +204,29 @@ var Sitemap = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		urlSet.CreateAttr("xmlns:xhtml", `http://www.w3.org/1999/xhtml`)
 		pages := (config.Sitemap.ModelsAmount + config.Sitemap.MaxLinks - 1) / config.Sitemap.MaxLinks
 		var num int64
-		if page <= pages {
-			results, err := getSitemapModels(config, config.Hostname, config.Sitemap.ModelsAmount)
+		var results *types.ModelResults
+		if internal.ModelsMinContent(config) > 0 {
+			var err error
+			results, err = getSitemapModels(config, config.Hostname, config.Sitemap.ModelsAmount)
 			if err != nil {
 				log.Println(err)
 				http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 				return
+			}
+			// Filtered model lists are shorter than the configured cap, so
+			// derive the page count from the actual items to avoid empty
+			// tail sitemaps.
+			pages = (int64(len(results.Items)) + config.Sitemap.MaxLinks - 1) / config.Sitemap.MaxLinks
+		}
+		if page <= pages {
+			if results == nil {
+				var err error
+				results, err = getSitemapModels(config, config.Hostname, config.Sitemap.ModelsAmount)
+				if err != nil {
+					log.Println(err)
+					http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+					return
+				}
 			}
 			start := int((page - 1) * config.Sitemap.MaxLinks)
 			items := results.Items
@@ -220,14 +237,14 @@ var Sitemap = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				}
 				for _, item := range items[start:end] {
 					route := urlSet.CreateElement("url")
-					route.CreateElement("loc").CreateText("https://" + hostName + site.GetLink("model", config, hostName, config.General.DefaultLanguage, false, "slug", item.Slug, "id", item.Id))
+					route.CreateElement("loc").CreateText("https://" + hostName + site.GetLink("model", config, hostName, config.General.DefaultLanguage, false, "model", item))
 					if config.General.MultiLanguage {
 						// x-default should point to the configured default domain or main Hostname
 						defaultHost := config.Hostname
 						if target, ok := internal.GetDefaultLanguageDomainTarget(config); ok {
 							defaultHost = target.Host
 						}
-						xdefHref := "https://" + defaultHost + site.GetLink("model", config, defaultHost, config.General.DefaultLanguage, false, "slug", item.Slug, "id", item.Id)
+						xdefHref := "https://" + defaultHost + site.GetLink("model", config, defaultHost, config.General.DefaultLanguage, false, "model", item)
 						xdef := route.CreateElement("xhtml:link")
 						xdef.CreateAttr("rel", "alternate")
 						xdef.CreateAttr("hreflang", "x-default")
@@ -247,7 +264,7 @@ var Sitemap = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 							alt := route.CreateElement("xhtml:link")
 							alt.CreateAttr("rel", "alternate")
 							alt.CreateAttr("hreflang", lang.Id)
-							var args = []any{"slug", item.Slug, "id", item.Id}
+							var args = []any{"model", item}
 							if isDedicated {
 								args = append(args, "is_dedicated", true)
 							}
@@ -291,14 +308,14 @@ var Sitemap = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				}
 				for _, item := range items[start:end] {
 					route := urlSet.CreateElement("url")
-					route.CreateElement("loc").CreateText("https://" + hostName + site.GetLink("channel", config, hostName, config.General.DefaultLanguage, false, "slug", item.Slug, "id", item.Id))
+					route.CreateElement("loc").CreateText("https://" + hostName + site.GetLink("channel", config, hostName, config.General.DefaultLanguage, false, "channel", item))
 					if config.General.MultiLanguage {
 						// x-default should point to the configured default domain or main Hostname
 						defaultHost := config.Hostname
 						if target, ok := internal.GetDefaultLanguageDomainTarget(config); ok {
 							defaultHost = target.Host
 						}
-						xdefHref := "https://" + defaultHost + site.GetLink("channel", config, defaultHost, config.General.DefaultLanguage, false, "slug", item.Slug, "id", item.Id)
+						xdefHref := "https://" + defaultHost + site.GetLink("channel", config, defaultHost, config.General.DefaultLanguage, false, "channel", item)
 						xdef := route.CreateElement("xhtml:link")
 						xdef.CreateAttr("rel", "alternate")
 						xdef.CreateAttr("hreflang", "x-default")
@@ -318,7 +335,7 @@ var Sitemap = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 							alt := route.CreateElement("xhtml:link")
 							alt.CreateAttr("rel", "alternate")
 							alt.CreateAttr("hreflang", lang.Id)
-							var args = []any{"slug", item.Slug, "id", item.Id}
+							var args = []any{"channel", item}
 							if isDedicated {
 								args = append(args, "is_dedicated", true)
 							}
@@ -596,6 +613,17 @@ var Sitemap = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		}
 		if config.Sitemap.ModelsAmount > 0 && config.Routes.Model != "" && config.Routes.Model != "-" {
 			pages := (config.Sitemap.ModelsAmount + config.Sitemap.MaxLinks - 1) / config.Sitemap.MaxLinks
+			if internal.ModelsMinContent(config) > 0 {
+				results, err := getSitemapModels(config, config.Hostname, config.Sitemap.ModelsAmount)
+				if err != nil {
+					log.Println(err)
+					http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+					return
+				}
+				// A filtered models sitemap contains fewer links than the
+				// configured cap; advertise only pages that actually exist.
+				pages = (int64(len(results.Items)) + config.Sitemap.MaxLinks - 1) / config.Sitemap.MaxLinks
+			}
 			for i := int64(0); i < pages; i++ {
 				models := sitemapIndex.CreateElement("sitemap")
 				pageStr := ""
@@ -699,7 +727,7 @@ var Sitemap = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 func getSitemapCategories(siteConfig *types.Config, hostName string, amount int64) (results *types.CategoryResults, err error) {
 	var ttl = time.Hour*2 + time.Duration(rand.Intn(3600))*time.Second
 	var cached []byte
-	if cached, err = db.GetCachedTimeout(fmt.Sprintf("sitemap:%s:top-categories-%d", hostName, amount), ttl, time.Hour*2, func() ([]byte, error) {
+	if cached, err = db.GetCachedTimeout(fmt.Sprintf("sitemap:%s:top-categories-%d:%d", hostName, amount, internal.CategoriesMinContent(siteConfig)), ttl, time.Hour*2, func() ([]byte, error) {
 		var rawResponse json.RawMessage
 		_, rawResponse, err = api.CategoriesList(siteConfig, "en", 1, api.SortPopular, amount, 0)
 		return rawResponse, err
@@ -714,7 +742,8 @@ func getSitemapCategories(siteConfig *types.Config, hostName string, amount int6
 func getSitemapModels(siteConfig *types.Config, hostName string, amount int64) (results *types.ModelResults, err error) {
 	var ttl = time.Hour*2 + time.Duration(rand.Intn(3600))*time.Second
 	var cached []byte
-	if cached, err = db.GetCachedTimeout(fmt.Sprintf("sitemap:%s:top-models-%d", hostName, amount), ttl, time.Hour*2, func() ([]byte, error) {
+	cacheKey := fmt.Sprintf("sitemap:%s:top-models-%d:%d", hostName, amount, internal.ModelsMinContent(siteConfig))
+	if cached, err = db.GetCachedTimeout(cacheKey, ttl, time.Hour*2, func() ([]byte, error) {
 		var rawResponse json.RawMessage
 		rawResponse, err = api.ModelsListRaw(siteConfig, "en", 1, api.SortPopular, amount, "", 0)
 		return rawResponse, err
@@ -729,7 +758,7 @@ func getSitemapModels(siteConfig *types.Config, hostName string, amount int64) (
 func getSitemapChannels(siteConfig *types.Config, hostName string, amount int64) (results *types.ChannelResults, err error) {
 	var ttl = time.Hour*2 + time.Duration(rand.Intn(3600))*time.Second
 	var cached []byte
-	if cached, err = db.GetCachedTimeout(fmt.Sprintf("sitemap:%s:top-channels-%d", hostName, amount), ttl, time.Hour*2, func() ([]byte, error) {
+	if cached, err = db.GetCachedTimeout(fmt.Sprintf("sitemap:%s:top-channels-%d:%d", hostName, amount, internal.ChannelsMinContent(siteConfig)), ttl, time.Hour*2, func() ([]byte, error) {
 		var rawResponse json.RawMessage
 		_, rawResponse, err = api.ChannelsList(siteConfig, "en", 1, api.SortPopular, amount, 0)
 		return rawResponse, err

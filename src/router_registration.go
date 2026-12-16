@@ -19,6 +19,7 @@ import (
 	"sersh.com/totaltube/frontend/internal"
 	"sersh.com/totaltube/frontend/middlewares"
 	"sersh.com/totaltube/frontend/pow"
+	"sersh.com/totaltube/frontend/site"
 	"sersh.com/totaltube/frontend/types"
 )
 
@@ -299,11 +300,14 @@ func setupRouter(configPath, sitePath, forceLang string, globalThrottle func(htt
 		}
 	}
 
-	if cfg.General.ToplistDataUrl == "" {
-		cfg.General.ToplistDataUrl = internal.Config.General.ToplistDataUrl
+	// Опубликованный конфиг сайта не меняем: его без блокировки читают запросы
+	// и копирует фоновая загрузка id сайтов (internal.SetSiteIds).
+	toplistDataUrl := cfg.General.ToplistDataUrl
+	if toplistDataUrl == "" {
+		toplistDataUrl = internal.Config.General.ToplistDataUrl
 	}
-	if cfg.General.ToplistDataUrl != "" {
-		hr.Handle(cfg.General.ToplistDataUrl, middlewares.BadBotMiddleware(handlers.ToplistData))
+	if toplistDataUrl != "" {
+		hr.Handle(toplistDataUrl, middlewares.BadBotMiddleware(handlers.ToplistData))
 	}
 	if cfg.Sitemap.Route != "" {
 		hr.Handle(cfg.Sitemap.Route, handlers.Sitemap)
@@ -311,6 +315,15 @@ func setupRouter(configPath, sitePath, forceLang string, globalThrottle func(htt
 
 	// Dynamic Robots.txt
 	hr.Handle("/robots.txt", middlewares.BadBotMiddleware(handlers.RobotsTxt))
+
+	// CTR-трекер (этап 1): скрипт показов/кликов и его API. Адреса берутся из
+	// [routes].ctr_script / [routes].ctr_api; "-" в любом из них или пустой
+	// секрет выключают оба (тот же помощник решает и для шаблонов).
+	if ctrScriptRoute, ctrApiRoute, ok := site.CtrTrackerRoutes(cfg); ok {
+		// HEAD обслуживает middleware.GetHead через GET-маршрут.
+		hr.Get(ctrScriptRoute, handlers.CtrTrackerScript)
+		hr.Method(http.MethodPost, ctrApiRoute, middlewares.BadBotMiddleware(handlers.CtrTrackerApi))
+	}
 
 	blackholeRoute := internal.Config.General.DefaultBlackholeRoute
 	if cfg.Routes.Blackhole != "" {

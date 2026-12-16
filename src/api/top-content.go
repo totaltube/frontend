@@ -9,9 +9,9 @@ import (
 	"sersh.com/totaltube/frontend/types"
 )
 
-func TopContent(siteConfig *types.Config, lang string, page int64, groupId int64, additionalLanguages []string) (results *types.ContentResults, err error) {
+func TopContent(siteConfig *types.Config, lang string, page int64, groupId int64, additionalLanguages []string, exclude *types.ContentExclude) (results *types.ContentResults, err error) {
 	var response json.RawMessage
-	response, err = TopContentRaw(siteConfig, lang, page, groupId, additionalLanguages)
+	response, err = TopContentRaw(siteConfig, lang, page, groupId, additionalLanguages, exclude)
 	if err != nil {
 		return
 	}
@@ -20,7 +20,7 @@ func TopContent(siteConfig *types.Config, lang string, page int64, groupId int64
 	return
 }
 
-func TopContentRaw(siteConfig *types.Config, lang string, page int64, groupId int64, additionalLanguages []string) (response json.RawMessage, err error) {
+func TopContentRaw(siteConfig *types.Config, lang string, page int64, groupId int64, additionalLanguages []string, exclude *types.ContentExclude) (response json.RawMessage, err error) {
 	data := url.Values{
 		"lang":     []string{lang},
 		"page":     []string{strconv.FormatInt(page, 10)},
@@ -28,6 +28,9 @@ func TopContentRaw(siteConfig *types.Config, lang string, page int64, groupId in
 	}
 	if len(additionalLanguages) > 0 {
 		data.Add("additional_languages", strings.Join(additionalLanguages, ","))
+	}
+	if p := exclude.Param(); p != "" {
+		data.Add("exclude", p)
 	}
 	return Request(siteConfig, methodGet, uriTopContent, data)
 }

@@ -52,7 +52,7 @@ var Long = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 	durationFrom, _ := strconv.ParseInt(r.URL.Query().Get(config.Params.DurationGte), 10, 64)
 	durationTo, _ := strconv.ParseInt(r.URL.Query().Get(config.Params.DurationLt), 10, 64)
 	ip := r.Context().Value(types.ContextKeyIp).(string)
-	groupId := internal.DetectCountryGroup(net.ParseIP(ip)).Id
+	groupId := internal.RequestCountryGroup(r).Id
 	customContext := generateCustomContext(w, r, "long")
 	amount := config.General.DefaultResultsPerPage
 	cacheKey := "long:" + helpers.Md5Hash(
@@ -117,7 +117,7 @@ var Long = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		}, w, r)
 	if err != nil {
 		if strings.Contains(err.Error(), "gone") || (page > 1 && strings.Contains(err.Error(), "not found")) {
-			RedirectToPage1(w, r, "long")
+			Output404(w, r, "page not found")
 			return
 		}
 		if strings.Contains(err.Error(), "not found") {

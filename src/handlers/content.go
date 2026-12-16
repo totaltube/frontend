@@ -5,11 +5,52 @@ import (
 	"log"
 	"net"
 	"strconv"
+	"strings"
 
 	"sersh.com/totaltube/frontend/api"
 	"sersh.com/totaltube/frontend/internal"
 	"sersh.com/totaltube/frontend/types"
 )
+
+// excludeCacheSuffix — суффикс ключа кэша данных листинга; пустой без исключений (ключ не меняется).
+func excludeCacheSuffix(e *types.ContentExclude) string {
+	if k := e.CacheKey(); k != "" {
+		return ":excl=" + k
+	}
+	return ""
+}
+
+// applyExcludeArg применяет аргумент виджета exclude*/exclude_* к исключениям по умолчанию.
+// "exclude","none" отключает исключения; exclude_categories/tags/custom (через запятую)
+// заменяют соответствующий список, остальные списки берутся из значения по умолчанию.
+// Исходное значение не меняется (оно может быть из конфига).
+func applyExcludeArg(e *types.ContentExclude, name, val string) *types.ContentExclude {
+	if name == "exclude" {
+		if val == "none" {
+			return nil
+		}
+		return e
+	}
+	n := new(types.ContentExclude)
+	if e != nil {
+		*n = *e
+	}
+	var list []string
+	for _, v := range strings.Split(val, ",") {
+		if v = strings.TrimSpace(v); v != "" {
+			list = append(list, v)
+		}
+	}
+	switch name {
+	case "exclude_categories":
+		n.Categories = list
+	case "exclude_tags":
+		n.Tags = list
+	case "exclude_custom":
+		n.Custom = list
+	}
+	return n
+}
 
 func getContentFunc(config *types.Config, langId string, userAgent string, ip string, groupId int64) func(args ...any) *types.ContentResults {
 	return func(args ...any) *types.ContentResults {
@@ -66,6 +107,8 @@ func getContentFunc(config *types.Config, langId string, userAgent string, ip st
 				params.IsNatural, _ = strconv.ParseBool(val)
 			case "group_id":
 				params.GroupId, _ = strconv.ParseInt(val, 10, 32)
+			case "exclude", "exclude_categories", "exclude_tags", "exclude_custom":
+				params.Exclude = applyExcludeArg(params.Exclude, curName, val)
 			}
 		}
 		if results, _, err := api.Content(config, params); err != nil {

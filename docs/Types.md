@@ -12,6 +12,7 @@ This type is returned when fetching content from the Totaltube minion API. It co
 * `Items` array of [ContentResult](#contentresult) - collection of content items
 * `Title` string - title of the category, model, or channel if content is filtered by these criteria
 * `Related` array of [RelatedItem](#relateditem) - related categories, models, channels, or search queries based on current filtering
+* `ModelTotal` integer or null - unfiltered number of content items belonging to the requested model, independent of category, duration, sorting or other request filters; `null` when the minion cannot determine it. Model pages use it to decide `X-Robots-Tag: noindex, follow` when `models_min_content` is enabled; unknown counts remain indexable (fail-open)
 
 
 ### ContentResult
@@ -108,6 +109,8 @@ This type represents related content references:
 * `Id` integer - numeric identifier of the related taxonomy (0 for search query)
 * `Slug` string - slug of the related taxonomy (empty for search query)
 * `Searches` integer - number of searches (only for search queries)
+* `Total` integer - for model, category and channel entries: known site content count, otherwise minion-wide count; always numeric
+* `SiteTotal` optional integer - trusted site count for model, category and channel entries, including zero; unknown is null. Use `model_nofollow` / `category_nofollow` / `channel_nofollow(related.SiteTotal)` for link attributes
 
 ### ContentAttachment
 This type represents a file attached to a static page:
@@ -145,6 +148,8 @@ This type represents a category, model, or channel reference:
 * `Id` integer - numeric identifier
 * `Slug` string - URL-friendly slug
 * `Title` string - display title
+* `Total` integer - for models and categories: known site content count, otherwise minion-wide count; always numeric
+* `SiteTotal` optional integer - trusted site count (models and categories), including zero; unknown is null. Use with `model_nofollow` / `category_nofollow`
 
 ### ChannelShortResult
 This type provides basic channel information:
@@ -153,6 +158,8 @@ This type provides basic channel information:
 * `Title` string - channel title
 * `Url` string - channel URL
 * `Banner` string - channel banner image
+* `Total` integer - known site content count, otherwise minion-wide channel count
+* `SiteTotal` optional integer - trusted site count, including zero; unknown is null. Use `channel_nofollow(content.Channel.SiteTotal)`
 
 ### ContentDuration
 This integer type represents duration in seconds and provides formatting methods:
@@ -208,6 +215,9 @@ This type is returned when fetching categories:
 This type represents a content category:
 * `Id` integer - category identifier
 * `Slug` string - category slug
+* `BaseSlug` string - common site override or global slug; optional with older API responses.
+* `LanguageSlugs` map of language IDs to strings - current site's language-specific taxonomy overrides. `BaseSlug`, `LanguageSlugs`, and `SlugForLanguage(languageId)` also apply to `ModelResult`, `ChannelResult`, `TaxonomyResult`, and `ChannelShortResult`.
+* `SlugForLanguage(languageId)` - selects a language override, then `BaseSlug`, then legacy `Slug`. Replaced override addresses return 404 rather than redirecting.
 * `Title` string - category title
 * `TitleTranslated` boolean - indicates if the title is translated
 * `OriginalTitle` string - original title if translation is applied
@@ -217,7 +227,8 @@ This type represents a content category:
 * `CreatedAt` time.Time - category creation date
 * `AliasCategoryId` integer - identifier of aliased category, if applicable
 * `RotationStatus` string - rotation status for top categories page (`"casting"` or `"normal"`)
-* `Total` integer - total number of content items in this category
+* `Total` integer - number of content items in this category on the current site when known, otherwise minion-wide
+* `SiteTotal` optional integer - trusted site count, including zero; unknown is null. Use `category_nofollow(item.SiteTotal)`
 * `Ctr` float - category click-through rate
 * `Views` integer - view count (default: last month)
 **Methods:**
@@ -251,7 +262,8 @@ This type represents a content model:
 * `Tags` array of strings - model tags
 * `Dated` time.Time - model publication date
 * `CreatedAt` time.Time - model creation date
-* `Total` integer - total number of content items featuring this model
+* `Total` integer - known current-site content count, otherwise the minion-wide model count; never null
+* `SiteTotal` optional integer - trusted current-site count, including zero; unknown is null. `model_nofollow(item.SiteTotal)` compares this count with effective `models_min_content`, never the fallback `Total`
 * `Views` integer - view count (default: last month)
 
 **Methods:**
@@ -287,7 +299,8 @@ This type represents a content channel:
 * `Banner` string - channel banner image, if configured
 * `Dated` time.Time - channel publication date
 * `CreatedAt` time.Time - channel creation date
-* `Total` integer - total number of content items in this channel
+* `Total` integer - number of content items in this channel on the current site when known, otherwise minion-wide
+* `SiteTotal` optional integer - trusted site count, including zero; unknown is null. Use `channel_nofollow(item.SiteTotal)`
 * `Views` integer - view count (default: last month)
 
 **Methods:**

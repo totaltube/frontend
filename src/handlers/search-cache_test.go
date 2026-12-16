@@ -160,7 +160,7 @@ func TestTryServeCachedSearchHit(t *testing.T) {
 
 	// First pass: cache is empty — miss, nothing written.
 	req1 := peekerRequest(t, config, sitePath, "http://"+host+"/search/hello", "en", "9.9.9.9", "", map[string]string{"query": "hello"})
-	key := ParseSearchRequest(req1).CacheKey
+	key := site.HTMLCacheKey(ParseSearchRequest(req1).CacheKey, config)
 	rec1 := httptest.NewRecorder()
 	if outcome := TryServeCachedSearch(rec1, req1); outcome != pow.CachedSearchMiss {
 		t.Fatalf("empty cache must miss, got outcome %d", outcome)
@@ -205,7 +205,7 @@ func TestTryServeCachedSearchExpired(t *testing.T) {
 	config := types.NewConfig()
 
 	req := peekerRequest(t, config, sitePath, "http://"+host+"/search/expired", "en", "9.9.9.9", "", map[string]string{"query": "expired"})
-	key := ParseSearchRequest(req).CacheKey
+	key := site.HTMLCacheKey(ParseSearchRequest(req).CacheKey, config)
 	warmSearchPage(t, key, time.Second, dynamicHTML())
 
 	// Wait until the entry is expired in the persistent cache (L0 does not
@@ -235,7 +235,7 @@ func TestTryServeCachedSearchNocache(t *testing.T) {
 	config := types.NewConfig()
 
 	req := peekerRequest(t, config, sitePath, "http://"+host+"/search/nocached?nocache=true", "en", "9.9.9.9", "", map[string]string{"query": "nocached"})
-	key := ParseSearchRequest(req).CacheKey
+	key := site.HTMLCacheKey(ParseSearchRequest(req).CacheKey, config)
 	warmSearchPage(t, key, time.Hour, dynamicHTML())
 
 	rec := httptest.NewRecorder()
@@ -342,5 +342,36 @@ func TestParseSearchRequestKeyParity(t *testing.T) {
 	reqAmt := peekerRequest(t, cfgAmt, sitePath, "http://"+host+"/search/hello", "en", "1.2.3.4", "", map[string]string{"query": "hello"})
 	if ParseSearchRequest(reqAmt).CacheKey == pathKey {
 		t.Fatal("results-per-page amount must be reflected in the key")
+	}
+}
+
+// The cached-search fast path must read the same threshold-versioned key that
+// ParseTemplate writes. Legacy/unversioned HTML (or HTML warmed under another
+// threshold) can embed an old footer models fetch and must not be served.
+func TestTryServeCachedSearchUsesModelThresholdVersionedKey(t *testing.T) {
+	setPeekerEnv(t)
+	host := peekerHost("testsite")
+	sitePath := makeSiteDir(t)
+	config := types.NewConfig()
+	minContent := 30
+	config.General.ModelsMinContent = &minContent
+
+	req := peekerRequest(t, config, sitePath, "http://"+host+"/search/thresholded", "en", "9.9.9.9", "", map[string]string{"query": "thresholded"})
+	rawKey := ParseSearchRequest(req).CacheKey
+	warmSearchPage(t, rawKey, time.Hour, `<html><body>stale unversioned models</body></html>`)
+
+	rec := httptest.NewRecorder()
+	if outcome := TryServeCachedSearch(rec, req); outcome != pow.CachedSearchMiss {
+		t.Fatalf("unversioned HTML must not be served under a model threshold, got outcome %d body %q", outcome, rec.Body.String())
+	}
+
+	versionedKey := site.HTMLCacheKey(rawKey, config)
+	warmSearchPage(t, versionedKey, time.Hour, dynamicHTML())
+	rec = httptest.NewRecorder()
+	if outcome := TryServeCachedSearch(rec, req); outcome != pow.CachedSearchHit {
+		t.Fatalf("threshold-versioned HTML must hit, got outcome %d", outcome)
+	}
+	if !strings.Contains(rec.Body.String(), "cached page") {
+		t.Fatalf("threshold-versioned HTML must be served, got %q", rec.Body.String())
 	}
 }

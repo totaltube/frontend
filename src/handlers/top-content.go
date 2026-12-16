@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -27,7 +26,6 @@ var TopContent = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 	path := r.Context().Value(types.ContextKeyPath).(string)
 	config := r.Context().Value(types.ContextKeyConfig).(*types.Config)
 	hostName := r.Context().Value(types.ContextKeyHostName).(string)
-	ip := r.Context().Value(types.ContextKeyIp).(string)
 	nocache, _ := strconv.ParseBool(r.URL.Query().Get(config.Params.Nocache))
 	langId := r.Context().Value(types.ContextKeyLang).(string)
 	page, _ := strconv.ParseInt(helpers.FirstNotEmpty(chi.URLParam(r, "page"), r.URL.Query().Get(config.Params.Page), "1"), 10, 16)
@@ -35,7 +33,7 @@ var TopContent = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		page = 1
 	}
 	customContext := generateCustomContext(w, r, "top-content")
-	var groupId = internal.DetectCountryGroup(net.ParseIP(ip)).Id
+	var groupId = internal.RequestCountryGroup(r).Id
 	cacheKey := fmt.Sprintf("top-content:%s:%s:%d:%d", hostName, langId, page, groupId)
 	var cacheTtl types.Duration
 	if config.CacheTimeouts.TopContent != nil {
@@ -64,8 +62,8 @@ var TopContent = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var results = new(types.ContentResults)
 			var err error
 			var response json.RawMessage
-			response, err = db.GetCachedTimeout(cacheKey+":data", time.Duration(cacheTtl), time.Duration(cacheTtl), func() ([]byte, error) {
-				bt, err := api.TopContentRaw(config, langId, page, groupId, []string{})
+			response, err = db.GetCachedTimeout(cacheKey+":data"+excludeCacheSuffix(internal.ContentExcludeFor(config, internal.ExcludeTopContent)), time.Duration(cacheTtl), time.Duration(cacheTtl), func() ([]byte, error) {
+				bt, err := api.TopContentRaw(config, langId, page, groupId, []string{}, internal.ContentExcludeFor(config, internal.ExcludeTopContent))
 				return bt, err
 			}, nocache)
 			if err != nil {
@@ -95,7 +93,7 @@ var TopContent = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		}, w, r)
 	if err != nil {
 		if strings.Contains(err.Error(), "gone") || (page > 1 && strings.Contains(err.Error(), "not found")) {
-			RedirectToPage1(w, r, "top_content")
+			Output404(w, r, "page not found")
 			return
 		}
 		if strings.Contains(err.Error(), "not found") {
@@ -115,6 +113,7 @@ func getTopContentFunc(config *types.Config, langId string, groupId int64) func(
 	return func(args ...any) *types.ContentResults {
 		parsingName := true
 		var page int64 = 1
+		exclude := internal.ContentExcludeFor(config, internal.ExcludeTopContent)
 		curName := ""
 		for k := range args {
 			if parsingName {
@@ -131,9 +130,11 @@ func getTopContentFunc(config *types.Config, langId string, groupId int64) func(
 				page, _ = strconv.ParseInt(val, 10, 32)
 			case "group_id":
 				groupId, _ = strconv.ParseInt(val, 10, 32)
+			case "exclude", "exclude_categories", "exclude_tags", "exclude_custom":
+				exclude = applyExcludeArg(exclude, curName, val)
 			}
 		}
-		results, err := api.TopContent(config, langId, page, groupId, []string{})
+		results, err := api.TopContent(config, langId, page, groupId, []string{}, exclude)
 		if err != nil {
 			log.Println("can't get top content:", err)
 			return nil

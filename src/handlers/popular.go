@@ -52,7 +52,7 @@ var Popular = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 	durationFrom, _ := strconv.ParseInt(r.URL.Query().Get(config.Params.DurationGte), 10, 64)
 	durationTo, _ := strconv.ParseInt(r.URL.Query().Get(config.Params.DurationLt), 10, 64)
 	ip := net.ParseIP(r.Context().Value(types.ContextKeyIp).(string))
-	groupId := internal.DetectCountryGroup(ip).Id
+	groupId := internal.RequestCountryGroup(r).Id
 	customContext := generateCustomContext(w, r, "popular")
 	amount := config.General.DefaultResultsPerPage
 	cacheKey := "popular:" + helpers.Md5Hash(
@@ -79,7 +79,7 @@ var Popular = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var results *types.ContentResults
 			var err error
 			var response []byte
-			response, err = db.GetCachedTimeout(cacheKey+":data", time.Duration(cacheTtl), time.Duration(cacheTtl), func() ([]byte, error) {
+			response, err = db.GetCachedTimeout(cacheKey+":data"+excludeCacheSuffix(internal.ContentExcludeFor(config, internal.ExcludePopular)), time.Duration(cacheTtl), time.Duration(cacheTtl), func() ([]byte, error) {
 				return api.ContentRaw(config, api.ContentParams{
 					Lang:         langId,
 					Page:         page,
@@ -95,6 +95,7 @@ var Popular = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					DurationLt:   durationTo,
 					GroupId:      groupId,
 					Amount:       amount,
+					Exclude:      internal.ContentExcludeFor(config, internal.ExcludePopular),
 				})
 			}, nocache)
 			if err != nil {
@@ -120,7 +121,7 @@ var Popular = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		}, w, r)
 	if err != nil {
 		if strings.Contains(err.Error(), "gone") || (page > 1 && strings.Contains(err.Error(), "not found")) {
-			RedirectToPage1(w, r, "popular")
+			Output404(w, r, "page not found")
 			return
 		}
 		if strings.Contains(err.Error(), "not found") {

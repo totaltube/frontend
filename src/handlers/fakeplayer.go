@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -43,8 +42,7 @@ var FakePlayer = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 	relatedAmount := config.General.ContentRelatedAmount
 	customContext := generateCustomContext(w, r, "fake-player")
 	params := customContext["params"].(map[string]string)
-	ip := r.Context().Value(types.ContextKeyIp).(string)
-	groupId := internal.DetectCountryGroup(net.ParseIP(ip)).Id
+	groupId := internal.RequestCountryGroup(r).Id
 	relatedRandomizeLast := 0
 	if config.Related.Randomize != nil {
 		relatedRandomizeLast = *config.Related.Randomize
@@ -87,6 +85,9 @@ var FakePlayer = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				return contentItemRaw(config, langId, slug, id, orfl, int64(relatedAmount), groupId, relatedParams)
 			}, nocache)
 			if err != nil {
+				if errors.Is(err, api.ErrContentGone) {
+					return ctx, err
+				}
 				if strings.Contains(err.Error(), "not found") {
 					return ctx, errors.New("content item not found")
 				}
@@ -139,6 +140,10 @@ var FakePlayer = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if internal.Config.General.EnableAccessLog {
 				log.Printf("Redirected to %s", rErr.url)
 			}
+			return
+		}
+		if errors.Is(err, api.ErrContentGone) {
+			outputNotFound(w, r, err.Error(), http.StatusGone)
 			return
 		}
 		if strings.Contains(err.Error(), "not found") {

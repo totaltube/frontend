@@ -56,13 +56,16 @@ func addRouteScriptFunctions(ctx pongo2.Context, w http.ResponseWriter, r *http.
 		addTradeGateFunction(ctx, config, ip)
 	}
 	addPowGateFunction(ctx, w, r, ip)
+	// Трекер CTR на кастомных страницах: у них свой путь отдачи, без
+	// addDynamicFunctions.
+	ctx["ctr_tracker"] = CtrTrackerTag(ctx, ip)
 
 	ctx["country"] = func() string {
 		country, _ := geoip.Country(net.ParseIP(ip))
 		return country
 	}
 	ctx["country_group"] = func() types.CountryGroup {
-		return internal.DetectCountryGroup(net.ParseIP(ip))
+		return internal.RequestCountryGroup(r)
 	}
 	ctx["add_header"] = func(name, value string) {
 		h, _ := ctx["_headers"].(http.Header)

@@ -445,7 +445,7 @@ func TestCachedSearchBadBotOrdering(t *testing.T) {
 	// against {badIP, seIP} deterministically. seIP is also a verified SE
 	// range, which BadBot intentionally allows.
 	if err := func() error {
-		_, err := db.GetCachedTimeout("se_bot_ranges", time.Hour*24, time.Hour*100500,
+		_, err := db.GetCachedTimeout("se_bot_sefinek_v1", time.Hour*24, time.Hour*100500,
 			func() ([]byte, error) { return []byte("[]"), nil }, false)
 		return err
 	}(); err != nil {

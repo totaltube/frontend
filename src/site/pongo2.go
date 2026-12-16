@@ -295,4 +295,8 @@ func InitPongo2() {
 	if err != nil {
 		log.Fatalln(err)
 	}
+	err = pongo2.RegisterTag("ctr_tracker", pongo2CtrTracker)
+	if err != nil {
+		log.Fatalln(err)
+	}
 }

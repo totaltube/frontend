@@ -151,17 +151,25 @@ type ContentVideoInfo struct {
 type ContentDuration int32
 
 type TaxonomyResult struct {
-	Id    int32  `json:"id"`
-	Slug  string `json:"slug"`
-	Title string `json:"title"`
+	Id            int32             `json:"id"`
+	Slug          string            `json:"slug"`
+	BaseSlug      string            `json:"base_slug,omitempty"`
+	LanguageSlugs map[string]string `json:"language_slugs,omitempty"`
+	Title         string            `json:"title"`
+	Total         int64             `json:"total"`
+	SiteTotal     *int64            `json:"site_total,omitempty"`
 }
 
 type ChannelShortResult struct {
-	Id     int32  `json:"id"`
-	Slug   string `json:"slug"`
-	Title  string `json:"title"`
-	Url    string `json:"url"`
-	Banner string `json:"banner"`
+	Id            int32             `json:"id"`
+	Slug          string            `json:"slug"`
+	BaseSlug      string            `json:"base_slug,omitempty"`
+	LanguageSlugs map[string]string `json:"language_slugs,omitempty"`
+	Title         string            `json:"title"`
+	Url           string            `json:"url"`
+	Banner        string            `json:"banner"`
+	Total         int64             `json:"total"`                // сайтовый счётчик, если известен, иначе минион-wide
+	SiteTotal     *int64            `json:"site_total,omitempty"` // только известный сайтовый счётчик
 }
 type RatingsResults map[string]RatingsResult
 type RatingsResult struct {
@@ -292,14 +300,15 @@ type ContentResult struct {
 }
 
 type ContentResults struct {
-	Total   int64            `json:"total"`
-	From    int              `json:"from"`
-	To      int              `json:"to"`
-	Page    int              `json:"page"`
-	Pages   int              `json:"pages"`
-	Items   []*ContentResult `json:"items"`
-	Title   string           `json:"title,omitempty"`
-	Related []RelatedItem    `json:"related,omitempty"`
+	Total      int64            `json:"total"`
+	From       int              `json:"from"`
+	To         int              `json:"to"`
+	Page       int              `json:"page"`
+	Pages      int              `json:"pages"`
+	Items      []*ContentResult `json:"items"`
+	Title      string           `json:"title,omitempty"`
+	Related    []RelatedItem    `json:"related,omitempty"`
+	ModelTotal *int64           `json:"model_total,omitempty"` // unfiltered content count of the requested model; nil when unknown
 }
 
 func (cd ContentDuration) Format() string {

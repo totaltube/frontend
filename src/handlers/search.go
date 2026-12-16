@@ -178,7 +178,7 @@ var Search = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 	isBot := req.IsBot
 	cacheKey := req.CacheKey
 	ip := r.Context().Value(types.ContextKeyIp).(string)
-	groupId := internal.DetectCountryGroup(net.ParseIP(ip)).Id
+	groupId := internal.RequestCountryGroup(r).Id
 	var cacheTtl types.Duration
 	if config.CacheTimeouts.Search != nil {
 		cacheTtl = *config.CacheTimeouts.Search
@@ -193,7 +193,7 @@ var Search = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if isBot && !nocache {
-		if cachedHTML, found, _, err := db.GetCachedOnly(cacheKey); err == nil && found {
+		if cachedHTML, found, _, err := db.GetCachedOnly(site.HTMLCacheKey(cacheKey, config)); err == nil && found {
 			render.HTML(w, r, string(cachedHTML))
 			return
 		}
@@ -273,7 +273,7 @@ var Search = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		if strings.Contains(err.Error(), "gone") || (page > 1 && strings.Contains(err.Error(), "not found")) {
-			RedirectToPage1(w, r, "search", "query", searchQuery)
+			Output404(w, r, "page not found")
 			return
 		}
 		if strings.Contains(err.Error(), "not found") {

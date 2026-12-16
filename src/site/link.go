@@ -37,6 +37,60 @@ func GetLink(route string, config *types.Config, host string, langId string, cha
 		params = append(params, linkParam{Type: curType, Value: p})
 		curType = ""
 	}
+	if route == "category" || route == "model" || route == "channel" {
+		for index := range params {
+			if params[index].Type != route {
+				continue
+			}
+			var slug string
+			var id int32
+			switch value := params[index].Value.(type) {
+			case *types.CategoryResult:
+				if value != nil {
+					slug, id = value.SlugForLanguage(langId), value.Id
+				}
+			case types.CategoryResult:
+				slug, id = value.SlugForLanguage(langId), value.Id
+			case *types.ModelResult:
+				if value != nil {
+					slug, id = value.SlugForLanguage(langId), value.Id
+				}
+			case types.ModelResult:
+				slug, id = value.SlugForLanguage(langId), value.Id
+			case *types.ChannelResult:
+				if value != nil {
+					slug, id = value.SlugForLanguage(langId), value.Id
+				}
+			case types.ChannelResult:
+				slug, id = value.SlugForLanguage(langId), value.Id
+			case *types.TaxonomyResult:
+				if value != nil {
+					slug, id = value.SlugForLanguage(langId), value.Id
+				}
+			case types.TaxonomyResult:
+				slug, id = value.SlugForLanguage(langId), value.Id
+			case *types.ChannelShortResult:
+				if value != nil {
+					slug, id = value.SlugForLanguage(langId), value.Id
+				}
+			case types.ChannelShortResult:
+				slug, id = value.SlugForLanguage(langId), value.Id
+			}
+			if slug == "" {
+				continue
+			}
+			params = fastRemove(params, index)
+			for i := 0; i < len(params); {
+				if params[i].Type == "slug" || params[i].Type == "id" {
+					params = fastRemove(params, i)
+				} else {
+					i++
+				}
+			}
+			params = append(params, linkParam{Type: "slug", Value: slug}, linkParam{Type: "id", Value: id})
+			break
+		}
+	}
 	if route == "" {
 		// route not provided
 		return
@@ -169,7 +223,7 @@ func GetLink(route string, config *types.Config, host string, langId string, cha
 		} else {
 			category := "default"
 			if len(categories) > 0 {
-				category = categories[0].Slug
+				category = categories[0].SlugForLanguage(langId)
 			}
 			link = strings.ReplaceAll(link, "{category}", category)
 		}
@@ -199,7 +253,7 @@ func GetLink(route string, config *types.Config, host string, langId string, cha
 		} else {
 			category := "default"
 			if len(categories) > 0 {
-				category = categories[0].Slug
+				category = categories[0].SlugForLanguage(langId)
 			}
 			link = strings.ReplaceAll(link, "{category}", category)
 		}
@@ -281,7 +335,7 @@ func GetLink(route string, config *types.Config, host string, langId string, cha
 		}
 		category := "default"
 		if len(categories) > 0 {
-			category = categories[0].Slug
+			category = categories[0].SlugForLanguage(langId)
 		}
 		link = strings.ReplaceAll(link, "{category}", category)
 	case "static_page", "static-page":

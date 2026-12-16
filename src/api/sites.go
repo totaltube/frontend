@@ -3,6 +3,8 @@ package api
 import (
 	"encoding/json"
 	"net/url"
+
+	"sersh.com/totaltube/frontend/types"
 )
 
 // SiteInfo represents a single site entry returned by the minion /sites endpoint.
@@ -14,10 +16,17 @@ type SiteInfo struct {
 	CanRephrase string   `json:"can_rephrase"`
 }
 
-// Sites fetches all sites from the minion API.
+// Sites fetches all sites from the minion API of the global config.
 func Sites() (results []SiteInfo, err error) {
+	return SitesFor(nil)
+}
+
+// SitesFor fetches all sites from the minion the site config points to
+// (api_url/api_secret of the site, global ones when empty or nil). Sites of
+// one frontend can live on different minions, each with its own ids.
+func SitesFor(siteConfig *types.Config) (results []SiteInfo, err error) {
 	var response json.RawMessage
-	response, err = Request(nil, methodGet, uriSites, url.Values{})
+	response, err = Request(siteConfig, methodGet, uriSites, url.Values{})
 	if err != nil {
 		return
 	}
@@ -25,11 +34,12 @@ func Sites() (results []SiteInfo, err error) {
 	return
 }
 
-// SiteByDomain fetches a single site by domain from the minion API.
-// Returns nil if the site is not found.
-func SiteByDomain(domain string) (result *SiteInfo, err error) {
+// SiteByDomain fetches a single site by domain from the minion the site
+// config points to (global minion when nil). Returns nil if the site is not
+// found.
+func SiteByDomain(siteConfig *types.Config, domain string) (result *SiteInfo, err error) {
 	var response json.RawMessage
-	response, err = Request(nil, methodGet, uriSites, url.Values{"domain": {domain}})
+	response, err = Request(siteConfig, methodGet, uriSites, url.Values{"domain": {domain}})
 	if err != nil {
 		return
 	}

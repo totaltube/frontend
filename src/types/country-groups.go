@@ -5,4 +5,5 @@ type CountryGroup struct {
 	Name      string   `json:"name"`
 	Countries []string `json:"countries"`
 	Ignore    bool     `json:"ignore"`
+	Languages []string `json:"languages"`
 }

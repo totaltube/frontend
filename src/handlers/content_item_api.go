@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -28,18 +29,27 @@ func contentItemNegativeCacheTTL() time.Duration {
 
 func contentItemRaw(config *types.Config, lang, slug string, id int64, omitRelatedForLink bool, relatedAmount int64, groupId int64, related *api.RelatedParams) (json.RawMessage, error) {
 	key := contentItemNegativeCacheKey(config, lang, slug, id, groupId)
-	if internal.Config.General.NegativeCacheEnabled && db.GetAPINegativeCache(key) {
-		return nil, errors.New("content item not found")
+	if internal.Config.General.NegativeCacheEnabled {
+		switch db.GetAPINegativeCache(key) {
+		case http.StatusGone:
+			return nil, api.ErrContentGone
+		case http.StatusNotFound:
+			return nil, errors.New("content item not found")
+		}
 	}
 	response, err := api.ContentItemRaw(config, lang, slug, id, omitRelatedForLink, relatedAmount, groupId, related)
 	if contentItemShouldNegativeCache(err) && internal.Config.General.NegativeCacheEnabled {
-		db.SetAPINegativeCache(key, contentItemNegativeCacheTTL())
+		status := http.StatusNotFound
+		if errors.Is(err, api.ErrContentGone) {
+			status = http.StatusGone
+		}
+		db.SetAPINegativeCache(key, status, contentItemNegativeCacheTTL())
 	}
 	return response, err
 }
 
 func contentItemShouldNegativeCache(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "not found")
+	return err != nil && (errors.Is(err, api.ErrContentGone) || strings.Contains(err.Error(), "not found"))
 }
 
 func contentItem(config *types.Config, lang, slug string, id int64, omitRelatedForLink bool, relatedAmount int64, groupId int64, related *api.RelatedParams) (*types.ContentItemResult, error) {

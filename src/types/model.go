@@ -12,6 +12,8 @@ import (
 type ModelResult struct {
 	Id                 int32              `json:"id"`
 	Slug               string             `json:"slug"`
+	BaseSlug           string             `json:"base_slug,omitempty"`
+	LanguageSlugs      map[string]string  `json:"language_slugs,omitempty"`
 	Title              string             `json:"title"`
 	TitleTranslated    bool               `json:"title_translated,omitempty"`
 	OriginalTitle      string             `json:"original_title"`
@@ -28,7 +30,8 @@ type ModelResult struct {
 	ThumbType          string             `json:"thumb_type"`
 	ThumbFormats       []ThumbFormat      `json:"thumb_formats"`
 	BestThumb          *int16             `json:"best_thumb,omitempty"`
-	Total              int32              `json:"total"`
+	Total              int64              `json:"total"`
+	SiteTotal          *int64             `json:"site_total,omitempty"`
 	Views              int32              `json:"views"`
 	CustomData         CustomData         `json:"custom_data"`
 	CustomTranslations CustomTranslations `json:"custom_translations"`

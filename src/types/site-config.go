@@ -13,11 +13,27 @@ type (
 		CacheTimeouts   CacheTimeouts                `toml:"cache_timeouts"`
 		LanguageDomains map[string]string            `toml:"language_domains"`
 		Translations    map[string]map[string]string `toml:"translations"`
+		Exclude         ConfigExclude                `toml:"exclude"`
 		Javascript      ConfigJs                     `json:"-"`
 		Scss            ConfigScss                   `json:"-"`
 		Custom          map[string]string            `json:"-"`
 		Hostname        string                       `json:"-"`
 		SiteId          int32                        `json:"-"`
+	}
+	// ConfigExclude — исключения контента для индексных листингов по типам страниц.
+	// nil — наследовать из глобального конфига; пустая секция — явно отключить.
+	ConfigExclude struct {
+		TopContent    *ContentExclude `toml:"top_content"`
+		Popular       *ContentExclude `toml:"popular"`
+		Category      *ContentExclude `toml:"category"`
+		TopCategories *ContentExclude `toml:"top_categories"`
+	}
+	// ContentExclude — что исключить из листинга: слаги категорий, точные теги,
+	// ключи булевых индексируемых кастомных полей сайта (исключается контент, где поле true).
+	ContentExclude struct {
+		Categories []string `toml:"categories" json:"categories,omitempty"`
+		Tags       []string `toml:"tags" json:"tags,omitempty"`
+		Custom     []string `toml:"custom" json:"custom,omitempty"`
 	}
 	ConfigRelated struct {
 		TitleTranslated              *bool    `toml:"title_translated"`
@@ -80,6 +96,13 @@ type (
 		Rating                  string            `toml:"rating"`
 		Custom                  map[string]string `toml:"custom"`
 		IdXorKey                int64             `toml:"id_xor_key"`
+		// CtrScript — адрес скрипта-трекера показов и кликов (GET/HEAD). Пусто —
+		// значение по умолчанию, "-" (здесь или в CtrApi) — трекер выключен.
+		CtrScript string `toml:"ctr_script"`
+		// CtrApi — адрес API трекера: только POST, принимает пачку показов и
+		// кликов. Пусто — значение по умолчанию, "-" (здесь или в CtrScript) —
+		// трекер выключен.
+		CtrApi string `toml:"ctr_api"`
 	}
 	ConfigParams struct {
 		ContentSlug            string `toml:"content_slug"`
@@ -138,6 +161,9 @@ type (
 		TradeGateExemptSEBots              *bool    `toml:"trade_gate_exempt_se_bots"`
 		SearchPowMode                      *string  `toml:"search_pow_mode"`
 		ModelsPerPage                      int      `toml:"models_per_page"`
+		ModelsMinContent                   *int     `toml:"models_min_content"`     // minimum content count for a model to be listed/indexed; nil inherits global, 0 disables
+		CategoriesMinContent               *int     `toml:"categories_min_content"` // same for categories (site content count); nil inherits global, 0 disables
+		ChannelsMinContent                 *int     `toml:"channels_min_content"`   // same for channels (site content count); nil inherits global, 0 disables
 		DefaultResultsPerPage              int64    `toml:"default_results_per_page"`
 		SearchResultsPerPage               int64    `toml:"search_results_per_page"`
 		CategoryResultsPerPage             int64    `toml:"category_results_per_page"`
@@ -160,6 +186,7 @@ type (
 		ApiUrl                             string   `toml:"api_url"`
 		ApiSecret                          string   `toml:"api_secret"`
 		ToplistDataUrl                     string   `toml:"toplist_data_url"`                 // url to json file with toplist data for trade scripts
+		ToplistThumbFormats                []string `toml:"toplist_thumb_formats"`            // preferred thumb formats for toplist data, first available format wins
 		IncludeToplistLanguageLinks        bool     `toml:"include_toplist_language_links"`   // if true, language links will be included in toplist data
 		RouteForToplistLanguageLinks       string   `toml:"route_for_toplist_language_links"` // route to use for toplist language links
 		DeletedTaxonomiesToSearch          bool     `toml:"deleted_taxonomies_to_search"`
@@ -222,6 +249,8 @@ func NewConfig() *Config {
 			Dmca:                  "/dmca",
 			Out:                   "/c",
 			Rating:                "/rating/{id}",
+			CtrScript:             "/_s/v.js",
+			CtrApi:                "/_s/v",
 			LanguageTemplate:      "/{lang}{route}",
 		},
 		Sitemap: ConfigSitemap{

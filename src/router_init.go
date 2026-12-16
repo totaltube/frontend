@@ -159,6 +159,12 @@ func InitRouter() http.Handler {
 		}
 		routers[configPath] = sr
 		siteRoutersMu.Unlock()
+		// Перечитанный конфиг без SiteId (сменился миньон сайта или id ещё
+		// неизвестен) — id и группы стран его миньона загрузятся в фоне, не
+		// ждём 10-минутного обновления.
+		if cfg.SiteId == 0 {
+			siteMinions.refresh(siteMinionKey(cfg))
+		}
 
 		triggerRebuild()
 		log.Printf("site routes hot-reloaded: %q", configPath)
@@ -187,13 +193,6 @@ func InitRouter() http.Handler {
 			return err
 		}
 
-		// Fetch SiteId for this newly added site via domain lookup.
-		if s, err := api.SiteByDomain(cfg.Hostname); err == nil && s != nil {
-			cfg.SiteId = int32(s.Id)
-		} else if err != nil {
-			log.Printf("warning: failed to fetch site id for %s: %v", cfg.Hostname, err)
-		}
-
 		if err := validateHotHostConflicts(configPath, sitePath, cfg); err != nil {
 			return err
 		}
@@ -211,7 +210,11 @@ func InitRouter() http.Handler {
 			return nil
 		}
 		routers[configPath] = sr
+		internal.SetConfigRetired(configPath, false)
 		siteRoutersMu.Unlock()
+		// SiteId нового сайта — у его собственного миньона, группы стран тоже;
+		// загружаются в фоне, когда сайт уже в списке обслуживаемых.
+		siteMinions.refresh(siteMinionKey(cfg))
 
 		triggerRebuild()
 		log.Printf("site hot-added: %q", configPath)
@@ -225,6 +228,9 @@ func InitRouter() http.Handler {
 			return false
 		}
 		delete(routers, configPath)
+		// Иначе 10-минутное обновление групп стран продолжит опрашивать миньон
+		// снятого сайта до рестарта.
+		internal.SetConfigRetired(configPath, true)
 		siteRoutersMu.Unlock()
 		triggerRebuild()
 		log.Printf("site hot-removed: %q", configPath)
@@ -472,17 +478,12 @@ func InitRouter() http.Handler {
 		log.Fatalln(err)
 	}
 
-	// Prefetch all sites from minion in one request to avoid N per-site api.Options calls.
-	domainToSiteId := make(map[string]int32)
-	if allSites, err := api.Sites(); err == nil {
-		for _, s := range allSites {
-			for _, d := range s.Domains {
-				domainToSiteId[d] = int32(s.Id)
-			}
-		}
-	} else {
-		log.Printf("warning: failed to prefetch sites from minion, SiteId will be 0: %v", err)
-	}
+	// SiteId — id сайта на его миньоне. Сайты одного фронта могут жить на
+	// разных миньонах (свой api_url в конфиге сайта), id у каждого миньона
+	// свои: список сайтов берём по одному запросу на миньон. На старте ждём
+	// только миньон по умолчанию; id сайтов других миньонов загружает
+	// siteMinions в фоне (мёртвый миньон не держит старт).
+	siteIds := newSiteIdResolver()
 
 	siteNames := make([]string, 0, len(siteEntries))
 	additionalDomains := make([]string, 0, len(siteEntries))
@@ -500,9 +501,8 @@ func InitRouter() http.Handler {
 			additionalDomains = append(additionalDomains, target.NormalizedHost)
 		}
 
-		// Resolve SiteId from prefetched map — no extra network call per site.
-		if id, ok := domainToSiteId[config.Hostname]; ok {
-			config.SiteId = id
+		if siteMinionKey(config) == siteMinionKey(nil) {
+			config.SiteId = siteIds.resolve(config)
 		}
 
 		jsPath := filepath.Join(m, "js")
@@ -637,7 +637,7 @@ func InitRouter() http.Handler {
 		if ip == "127.0.0.1" && internal.Config.General.Development {
 			ip = "89.23.44.10"
 		}
-		r = r.WithContext(context.WithValue(r.Context(), types.ContextKeyIp, ip))
+		r = r.WithContext(internal.WithCountryGroupMemo(context.WithValue(r.Context(), types.ContextKeyIp, ip)))
 		dispatchHostRequest(w, r, normalizedHost,
 			hosts.Load().(map[string]http.Handler),
 			outRoutes.Load().(map[string]string),
@@ -647,5 +647,9 @@ func InitRouter() http.Handler {
 	if os.Getenv("GO_ENV") == "debug" {
 		r.Mount("/_debug", middleware.Profiler())
 	}
+	// Id сайтов и группы стран миньонов сайтов: конфиги сайтов уже загружены.
+	// Загрузка идёт в фоне, дальше её повторяет refreshCountryGroups раз в 10
+	// минут.
+	siteMinions.refreshAll()
 	return r
 }

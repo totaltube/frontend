@@ -59,12 +59,17 @@ func addPowGateFunction(ctx pongo2.Context, w http.ResponseWriter, r *http.Reque
 		h.Set("X-Robots-Tag", "noindex,nofollow")
 		return customSendRet{data: html, headers: h, code: http.StatusForbidden}
 	}
-	// is_se_bot reports whether the request IP belongs to a major search
-	// engine crawler range (Google, Bing, DuckDuckGo, Yandex, Baidu plus the
-	// minion whitelist). Errors fail closed (false) so a lookup hiccup never
-	// disables the calling gate.
-	ctx["is_se_bot"] = func() bool {
-		ok, err := db.CheckIfSeBot(ip)
-		return err == nil && ok
+	// IP-range checks against sefinek trusted-ips-whitelist feeds (plus the
+	// minion whitelist for is_se_bot). Errors fail closed (false) so a
+	// lookup hiccup never skips a calling gate.
+	bindIPCheck := func(name string, check func(string) (bool, error)) {
+		ctx[name] = func() bool {
+			ok, err := check(ip)
+			return err == nil && ok
+		}
 	}
+	bindIPCheck("is_se_bot", db.CheckIfSeBot)
+	bindIPCheck("is_ai_bot", db.CheckIfAIBot)
+	bindIPCheck("is_monitoring_bot", db.CheckIfMonitoringBot)
+	bindIPCheck("is_infrastructure_bot", db.CheckIfInfrastructureBot)
 }

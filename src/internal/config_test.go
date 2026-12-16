@@ -53,6 +53,24 @@ func TestDefaultFastRejectPatternsMatchIncidentPaths(t *testing.T) {
 	}
 }
 
+func TestDefaultGlobalThrottleCapacity(t *testing.T) {
+	old := Config
+	defer func() { Config = old }()
+
+	configPath := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(configPath, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	InitConfig(configPath)
+
+	if got := Config.General.MaxInflightRequests; got != 3000 {
+		t.Fatalf("MaxInflightRequests default = %d, want 3000", got)
+	}
+	if got := Config.General.MaxInflightBacklog; got != 10000 {
+		t.Fatalf("MaxInflightBacklog default = %d, want 10000", got)
+	}
+}
+
 func TestNormalizeSearchPowInvalidMode(t *testing.T) {
 	old := Config
 	defer func() { Config = old }()

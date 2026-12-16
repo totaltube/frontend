@@ -53,6 +53,7 @@ type ContentParams struct {
 	IsBot               bool // true, если клиент определён как бот (на основании UserAgent и IP)
 	GroupId             int64
 	AdditionalLanguages []string
+	Exclude             *types.ContentExclude // исключения для индексных листингов (popular)
 }
 
 func Content(siteConfig *types.Config, params ContentParams) (results *types.ContentResults, rawResponse json.RawMessage, err error) {
@@ -134,6 +135,9 @@ func ContentRaw(siteConfig *types.Config, params ContentParams) (rawResponse jso
 	}
 	if len(params.AdditionalLanguages) > 0 {
 		data.Add("additional_languages", strings.Join(params.AdditionalLanguages, ","))
+	}
+	if p := params.Exclude.Param(); p != "" {
+		data.Add("exclude", p)
 	}
 	rawResponse, err = Request(siteConfig, methodGet, uriContent, data)
 	return

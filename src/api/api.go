@@ -31,6 +31,7 @@ var apiCheckRunning atomic.Bool
 type apiResponse struct {
 	Success bool            `json:"success"`
 	Value   json.RawMessage `json:"value"`
+	Deleted *struct{}       `json:"deleted"`
 }
 
 const (
@@ -69,6 +70,7 @@ const (
 	uriBadBotsList        ApiUri = "badbots"
 	uriWhitelistBotsList  ApiUri = "bot-whitelist"
 	uriRating             ApiUri = "rating"
+	uriCtrTrackerEvent    ApiUri = "ctr-tracker/event"
 	uriHealth             ApiUri = "health"
 	uriUpdateConfig       ApiUri = "update-config"
 	uriSites              ApiUri = "sites"
@@ -76,6 +78,9 @@ const (
 
 var ErrApiWriteTrouble = errors.New("api not available for write operations now. Try later")
 var ErrApiTrouble = errors.New("api not available now. Try later")
+
+// ErrContentGone identifies an explicit deleted-content marker from the minion.
+var ErrContentGone = errors.New("content item not found: deleted")
 
 func Request(siteConfig *types.Config, method Method, uri ApiUri, data any) (response json.RawMessage, err error) {
 	return requestInternal(siteConfig, method, uri, data, "")
@@ -153,7 +158,12 @@ func requestInternal(siteConfig *types.Config, method Method, uri ApiUri, data a
 	if !r.Success {
 		var errorString string
 		_ = json.Unmarshal(r.Value, &errorString)
-		err = errors.New("error from api: " + errorString + ", " + string(method) + ", " + string(uri))
+		message := "error from api: " + errorString + ", " + string(method) + ", " + string(uri)
+		if uri == uriContentItem && errorString == "content not found" && r.Deleted != nil {
+			err = errors.Wrap(ErrContentGone, message)
+		} else {
+			err = errors.New(message)
+		}
 		if !strings.Contains(errorString, "favicon.ico") && !strings.Contains(errorString, "not found") {
 			log.Printf("error from api: %s, %s, %s, %s", errorString, siteName, method, uri)
 		}

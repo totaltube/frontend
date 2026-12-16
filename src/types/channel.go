@@ -12,6 +12,8 @@ import (
 type ChannelResult struct {
 	Id                 int32              `json:"id"`
 	Slug               string             `json:"slug"`
+	BaseSlug           string             `json:"base_slug,omitempty"`
+	LanguageSlugs      map[string]string  `json:"language_slugs,omitempty"`
 	Title              string             `json:"title"`
 	TitleTranslated    bool               `json:"title_translated,omitempty"`
 	Description        *string            `json:"description"`
@@ -29,6 +31,7 @@ type ChannelResult struct {
 	ThumbFormats       []ThumbFormat      `json:"thumb_formats"`
 	BestThumb          *int16             `json:"best_thumb,omitempty"`
 	Total              int32              `json:"total"`
+	SiteTotal          *int64             `json:"site_total,omitempty"` // только известный сайтовый счётчик
 	Views              int32              `json:"views"`
 	CustomData         CustomData         `json:"custom_data"`
 	CustomTranslations CustomTranslations `json:"custom_translations"`

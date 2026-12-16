@@ -188,7 +188,27 @@ func (node *tagLinkNode) Execute(ctx *pongo2.ExecutionContext, writer pongo2.Tem
 					}
 					v = strconv.FormatInt(numericId, 10)
 				}
+				if k == "category" {
+					if content, ok := linkContext.Public["content_item"].(*types.ContentItemResult); ok && content != nil && len(content.Categories) > 0 {
+						v = content.Categories[0].SlugForLanguage(lang)
+					}
+				}
 				args = append(args, k, v)
+			}
+			if what == "category" {
+				if category, ok := linkContext.Public["category"].(*types.CategoryResult); ok && category != nil {
+					args = append(args, "category", category)
+				}
+			}
+			if what == "model" {
+				if model, ok := linkContext.Public["model"].(*types.ModelResult); ok && model != nil {
+					args = append(args, "model", model)
+				}
+			}
+			if what == "channel" {
+				if channel, ok := linkContext.Public["channel"].(*types.ChannelResult); ok && channel != nil {
+					args = append(args, "channel", channel)
+				}
 			}
 			queryParams := url.Values(http.Header(linkContext.Public["canonical_query"].(url.Values)).Clone())
 			for k, v := range queryParams {

@@ -235,7 +235,7 @@ func (node *tagFetchNode) Execute(ctx *pongo2.ExecutionContext, writer pongo2.Te
 		}
 		minSearches = cv.Integer()
 	}
-	group, _ := ctx.Public["country_group"].(types.CountryGroup)
+	group := fetchCountryGroup(ctx.Public)
 	cacheKey := ""
 	if cacheTimeout > 0 {
 		cacheKey = "in:fetch:" + host + ":" + helpers.Md5Hash(fmt.Sprintf("%s|%d|%d|%v|%s|%s|%v|%d|%d", node.what, amount, page, sort,
@@ -453,7 +453,7 @@ func (node *tagFetchNode) Execute(ctx *pongo2.ExecutionContext, writer pongo2.Te
 			}
 		}
 		if cacheTimeout > 0 {
-			cached, err := db.GetCachedTimeout(cacheKey, cacheTimeout, cacheTimeout, func() ([]byte, error) {
+			cached, err := db.GetCachedTimeout(fmt.Sprintf("%s:cat_min=%d", cacheKey, internal.CategoriesMinContent(config)), cacheTimeout, cacheTimeout, func() ([]byte, error) {
 				_, rawResponse, err := api.CategoriesList(config, lang, int64(page), sort, int64(amount), group.Id)
 				return rawResponse, err
 			}, nocache)
@@ -484,7 +484,8 @@ func (node *tagFetchNode) Execute(ctx *pongo2.ExecutionContext, writer pongo2.Te
 			}
 		}
 		if cacheTimeout > 0 {
-			cached, err := db.GetCachedTimeout(cacheKey, cacheTimeout, cacheTimeout, func() ([]byte, error) {
+			modelsCacheKey := fmt.Sprintf("%s:min_total=%d", cacheKey, internal.ModelsMinContent(config))
+			cached, err := db.GetCachedTimeout(modelsCacheKey, cacheTimeout, cacheTimeout, func() ([]byte, error) {
 				_, rawResponse, err := api.ModelsList(config, lang, int64(page), sort, int64(amount), searchQuery, group.Id)
 				return rawResponse, err
 			}, nocache)
@@ -515,7 +516,7 @@ func (node *tagFetchNode) Execute(ctx *pongo2.ExecutionContext, writer pongo2.Te
 			}
 		}
 		if cacheTimeout > 0 {
-			cached, err := db.GetCachedTimeout(cacheKey, cacheTimeout, cacheTimeout, func() ([]byte, error) {
+			cached, err := db.GetCachedTimeout(fmt.Sprintf("%s:ch_min=%d", cacheKey, internal.ChannelsMinContent(config)), cacheTimeout, cacheTimeout, func() ([]byte, error) {
 				_, rawResponse, err := api.ChannelsList(config, lang, int64(page), sort, int64(amount), group.Id)
 				return rawResponse, err
 			}, nocache)
@@ -645,6 +646,20 @@ func (node *tagFetchNode) Execute(ctx *pongo2.ExecutionContext, writer pongo2.Te
 	}
 	Err := node.wrapper.Execute(fetchContext, writer)
 	return Err
+}
+
+// fetchCountryGroup — группа стран запроса из контекста шаблона. В обычной части
+// страницы country_group — значение, а в {% dynamic %} и кастомных маршрутах —
+// функция (addDynamicFunctions, addRouteScriptFunctions): без её вызова тег слал
+// миньону группу 0.
+func fetchCountryGroup(public pongo2.Context) types.CountryGroup {
+	switch group := public["country_group"].(type) {
+	case types.CountryGroup:
+		return group
+	case func() types.CountryGroup:
+		return group()
+	}
+	return types.CountryGroup{}
 }
 
 func pongo2Fetch(doc *pongo2.Parser, _ *pongo2.Token, arguments *pongo2.Parser) (pongo2.INodeTag, *pongo2.Error) {

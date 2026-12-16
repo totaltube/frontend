@@ -230,6 +230,18 @@ func addDynamicFunctions(ctx pongo2.Context, w http.ResponseWriter, r *http.Requ
 	ip := r.Context().Value(types.ContextKeyIp).(string)
 
 	ctx["ip"] = ip
+	// Трекер показов и кликов тумб: токен страницы и подключение скрипта.
+	// Токен зависит от запроса (адрес, группа стран, время), поэтому он
+	// собирается здесь, а не в закэшированном HTML.
+	ctx["ctr_tracker"] = CtrTrackerTag(ctx, ip)
+	ctx["ctr_script_url"] = func() string {
+		config, _ := ctx["config"].(*types.Config)
+		return CtrTrackerScriptURL(config)
+	}
+	ctx["ctr_api_url"] = func() string {
+		config, _ := ctx["config"].(*types.Config)
+		return CtrTrackerApiURL(config)
+	}
 	// Restore real request context for dynamic blocks (they render after cache fetch,
 	// so these values never leak into the cached skeleton).
 	ctx["uri"] = r.URL.Path
@@ -250,7 +262,7 @@ func addDynamicFunctions(ctx pongo2.Context, w http.ResponseWriter, r *http.Requ
 		return country
 	}
 	ctx["country_group"] = func() types.CountryGroup {
-		return internal.DetectCountryGroup(net.ParseIP(ip))
+		return internal.RequestCountryGroup(r)
 	}
 	ctx["redirect_to"] = func(params ...any) {
 		var url string
@@ -360,6 +372,40 @@ func addCustomFunctions(c pongo2.Context, name, path string, config *types.Confi
 	}
 }
 
+// HTMLCacheKey versions a rendered-page cache key with the effective model
+// content threshold. Every rendered HTML read/write path must use it: the
+// threshold changes the models embedded in a page (e.g. a footer fetch), so a
+// warm page rendered under another threshold must not be served.
+//
+// A page rendered while the CTR tracker is on but the site id is not yet
+// known has no CTR labels, so it gets its own temporary key and never takes
+// the place of the ready page.
+func HTMLCacheKey(cacheKey string, config *types.Config) string {
+	key := cacheKey + MinContentCacheSuffix(config)
+	if ctrTrackerWaitsSiteId(config) {
+		key += ":ctr_no_site_id"
+	}
+	return key
+}
+
+// MinContentCacheSuffix — суффикс ключа кэша с эффективными порогами моделей, категорий и каналов.
+// Пустые пороги категорий/каналов не меняют старый формат ключа.
+func MinContentCacheSuffix(config *types.Config) string {
+	suffix := fmt.Sprintf(":min_total=%d", internal.ModelsMinContent(config))
+	if c, ch := internal.CategoriesMinContent(config), internal.ChannelsMinContent(config); c > 0 || ch > 0 {
+		suffix += fmt.Sprintf(":cat_min=%d:ch_min=%d", c, ch)
+	}
+	// Исключения [exclude] влияют на листинги и виджеты страницы; без исключений формат ключа прежний.
+	var excl []string
+	for _, pageType := range []string{internal.ExcludeTopContent, internal.ExcludePopular, internal.ExcludeCategory, internal.ExcludeTopCategories} {
+		excl = append(excl, internal.ContentExcludeFor(config, pageType).CacheKey())
+	}
+	if e := strings.Join(excl, ","); e != ",,," {
+		suffix += ":excl=" + e
+	}
+	return suffix
+}
+
 func ParseTemplate(name, path string, config *types.Config, customContext pongo2.Context,
 	nocache bool, cacheKey string, cacheTtl time.Duration,
 	prepare func() (pongo2.Context, error),
@@ -412,7 +458,7 @@ func ParseTemplate(name, path string, config *types.Config, customContext pongo2
 		return
 	}
 	if cacheTtl > 0 {
-		cached, err = db.GetCachedTimeout(cacheKey, cacheTtl, extendedTtl, recreateFunc, nocache)
+		cached, err = db.GetCachedTimeout(HTMLCacheKey(cacheKey, config), cacheTtl, extendedTtl, recreateFunc, nocache)
 	} else {
 		cached, err = recreateFunc()
 	}

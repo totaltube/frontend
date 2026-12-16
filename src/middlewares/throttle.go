@@ -80,8 +80,10 @@ func lastRejectReason() string {
 // ThrottleWithPriority limits concurrent requests with 3 priority levels.
 // When all slots are occupied:
 //   - bots get 429 immediately (with Retry-After)
-//   - normal users queue in normalBacklog, wait up to normalTimeout → 503
-//   - frequent users queue in lowBacklog, wait up to lowTimeout → 503
+//   - normal users wait without a backlog limit or timeout until a slot is
+//     available or their request context is cancelled
+//   - frequent users queue in lowBacklog, and get 503 if it is full or they
+//     wait longer than lowTimeout
 //
 // Pending queues are drained strictly by priority: normal before low.
 func ThrottleWithPriority(
@@ -91,6 +93,12 @@ func ThrottleWithPriority(
 	botRetryAfter, lowRetryAfter, normalRetryAfter int,
 	getPriority func(*http.Request) Priority,
 ) func(http.Handler) http.Handler {
+	// Retained for configuration and call-site compatibility. Ordinary users
+	// deliberately have neither a queue limit nor an overload timeout.
+	_ = normalBacklog
+	_ = normalTimeout
+	_ = normalRetryAfter
+
 	var (
 		mu            sync.Mutex
 		active        int
@@ -217,31 +225,21 @@ func ThrottleWithPriority(
 				return
 			}
 
-			// Normal/Low: enter backlog queue
+			// Normal/Low: enter the backlog queue. Normal traffic waits without
+			// capacity or time limits; only frequent (low-priority) traffic is
+			// rejected when its bounded queue is full.
 			req := &slotReq{ready: make(chan struct{}), queuedAt: time.Now()}
-			timeout := normalTimeout
-			retryAfter := normalRetryAfter
 
 			mu.Lock()
 			if p == PriorityNormal {
-				if len(pendingNormal) >= normalBacklog {
-					throttleNormalBacklogRejected.Add(1)
-					markRejectReason("normal_backlog_full")
-					mu.Unlock()
-					w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
-					http.Error(w, "Too Many Requests", http.StatusTooManyRequests)
-					return
-				}
 				pendingNormal = append(pendingNormal, req)
 			} else { // PriorityLow
-				timeout = lowTimeout
-				retryAfter = lowRetryAfter
 				if len(pendingLow) >= lowBacklog {
 					throttleLowBacklogRejected.Add(1)
 					markRejectReason("low_backlog_full")
 					mu.Unlock()
-					w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
-					http.Error(w, "Too Many Requests", http.StatusTooManyRequests)
+					w.Header().Set("Retry-After", strconv.Itoa(lowRetryAfter))
+					http.Error(w, "Service Unavailable", http.StatusServiceUnavailable)
 					return
 				}
 				pendingLow = append(pendingLow, req)
@@ -252,7 +250,26 @@ func ThrottleWithPriority(
 			// A slot may have freed while we were locking — try dispatch
 			dispatch()
 
-			timer := time.NewTimer(timeout)
+			if p == PriorityNormal {
+				select {
+				case <-req.ready:
+					defer releaseSlot()
+					next.ServeHTTP(w, r)
+				case <-r.Context().Done():
+					if req.state.CompareAndSwap(0, 2) {
+						mu.Lock()
+						removePendingLocked(req, p)
+						mu.Unlock()
+						throttleClientCancelled.Add(1)
+					} else if req.state.Load() == 1 {
+						defer releaseSlot()
+						next.ServeHTTP(w, r)
+					}
+				}
+				return
+			}
+
+			timer := time.NewTimer(lowTimeout)
 			defer timer.Stop()
 
 			select {

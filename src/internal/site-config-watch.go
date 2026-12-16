@@ -78,6 +78,12 @@ func startConfigWatcher(configPath string, updateConfig func(config *types.Confi
 						}
 					}()
 					configsMutex.Lock()
+					// SiteId не из файла: его выставил старт фронта по ответу
+					// миньона. Тот же сайт на том же миньоне — id прежний.
+					if old := configsMap[configPath]; old != nil && old.Hostname == newConfig.Hostname &&
+						old.General.ApiUrl == newConfig.General.ApiUrl {
+						newConfig.SiteId = old.SiteId
+					}
 					configsMap[configPath] = newConfig
 					configsMutex.Unlock()
 					notifyConfigReload(configPath, newConfig)
@@ -112,6 +118,57 @@ func GetConfigAndWatchSafe(configPath string, updateConfig func(config *types.Co
 	return config, nil
 }
 
+// retiredConfigs — пути конфигов сайтов, снятых на горячую. Из configsMap их не
+// удаляем: GetConfig при промахе перечитывает файл и завершает процесс, если файла
+// нет, а вотчеры снятого сайта продолжают его вызывать.
+var retiredConfigs = make(map[string]bool)
+
+// SetConfigRetired отмечает конфиг сайта снятым с обслуживания или возвращённым.
+func SetConfigRetired(configPath string, retired bool) {
+	configsMutex.Lock()
+	defer configsMutex.Unlock()
+	if retired {
+		retiredConfigs[configPath] = true
+	} else {
+		delete(retiredConfigs, configPath)
+	}
+}
+
+// SetSiteIds выставляет id сайтов, полученные от миньона minionKey (домен ->
+// id), конфигам обслуживаемых сайтов этого миньона, у которых id ещё нет.
+// Опубликованный конфиг читают запросы без блокировки, поэтому он не
+// меняется: на его место кладётся копия с id. Сайт, переехавший на другой
+// миньон или снятый, пока шёл запрос, не трогаем; известный id не меняем.
+func SetSiteIds(minionKey string, ids map[string]int32) {
+	configsMutex.Lock()
+	defer configsMutex.Unlock()
+	for configPath, config := range configsMap {
+		if retiredConfigs[configPath] || config.SiteId != 0 || countryGroupsMinionKey(config) != minionKey {
+			continue
+		}
+		if id := ids[config.Hostname]; id > 0 {
+			withId := *config
+			withId.SiteId = id
+			configsMap[configPath] = &withId
+		}
+	}
+}
+
+// LoadedConfigs возвращает копию списка конфигов обслуживаемых сайтов, без снятых
+// на горячую.
+func LoadedConfigs() []*types.Config {
+	configsMutex.RLock()
+	defer configsMutex.RUnlock()
+	configs := make([]*types.Config, 0, len(configsMap))
+	for configPath, config := range configsMap {
+		if retiredConfigs[configPath] {
+			continue
+		}
+		configs = append(configs, config)
+	}
+	return configs
+}
+
 func GetConfig(configPath string, updateConfig func(config *types.Config, configSource string) error) *types.Config {
 	configsMutex.RLock()
 	if config, ok := configsMap[configPath]; ok {
@@ -144,6 +201,10 @@ func readConfig(configPath string) (config *types.Config, configSource string, e
 	if config.General.CanonicalNoPagination == nil {
 		val := Config.General.CanonicalNoPagination
 		config.General.CanonicalNoPagination = &val
+	}
+	// Если ToplistThumbFormats не заданы в site config, возьмём из глобального
+	if len(config.General.ToplistThumbFormats) == 0 {
+		config.General.ToplistThumbFormats = Config.General.ToplistThumbFormats
 	}
 	// прочитаем еще файл с окончанием -translations.toml
 	// для этого найдем базовый путь без экстеншена и добавим к нему -translations.toml

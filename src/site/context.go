@@ -18,6 +18,7 @@ import (
 	"github.com/sersh88/timeago"
 
 	"sersh.com/totaltube/frontend/helpers"
+	"sersh.com/totaltube/frontend/internal"
 	"sersh.com/totaltube/frontend/types"
 )
 
@@ -87,6 +88,23 @@ func generateContext(name string, sitePath string, customContext pongo2.Context)
 		return deferredTranslate(langFrom, langTo, text, Type, false, customContext["config"].(*types.Config))
 	}
 	var ctx = pongo2.Context{
+		// Метка тумбы для CTR-трекера: подписанный id контента. От запроса не
+		// зависит, поэтому живёт в закэшированном HTML, в отличие от токена
+		// страницы (см. addDynamicFunctions).
+		"ctr": func(item any) string {
+			config, _ := customContext["config"].(*types.Config)
+			return CtrTrackerLabelByArg(config, item)
+		},
+		"model_nofollow": func(total *pongo2.Value) bool {
+			return modelNofollow(total, internal.ModelsMinContent(customContext["config"].(*types.Config)))
+		},
+		// Передавать item.SiteTotal: минион-wide total в индексе таксономий может быть устаревшим.
+		"category_nofollow": func(total *pongo2.Value) bool {
+			return modelNofollow(total, internal.CategoriesMinContent(customContext["config"].(*types.Config)))
+		},
+		"channel_nofollow": func(total *pongo2.Value) bool {
+			return modelNofollow(total, internal.ChannelsMinContent(customContext["config"].(*types.Config)))
+		},
 		"flate":          helpers.Flate,
 		"deflate":        helpers.Deflate,
 		"bytes":          helpers.Bytes,
@@ -167,6 +185,7 @@ func generateContext(name string, sitePath string, customContext pongo2.Context)
 			hostName, _ := customContext["host"].(string)
 			langId := lang.Id
 			var changeLangLink bool
+			currentLink := route == "current"
 			if route == "current" {
 				if args == nil {
 					args = make([]any, 0)
@@ -175,6 +194,18 @@ func generateContext(name string, sitePath string, customContext pongo2.Context)
 				currentParams := customContext["params"].(map[string]string)
 				for k, v := range currentParams {
 					args = append(args, k, v)
+				}
+				if category, ok := customContext["category"].(*types.CategoryResult); ok && category != nil {
+					route = "category"
+					args = append(args, "category", category)
+				}
+				if model, ok := customContext["model"].(*types.ModelResult); ok && model != nil {
+					route = "model"
+					args = append(args, "model", model)
+				}
+				if channel, ok := customContext["channel"].(*types.ChannelResult); ok && channel != nil {
+					route = "channel"
+					args = append(args, "channel", channel)
 				}
 				queryParams := url.Values(http.Header(customContext["canonical_query"].(url.Values)).Clone())
 				for k, v := range queryParams {
@@ -195,6 +226,15 @@ func generateContext(name string, sitePath string, customContext pongo2.Context)
 					}
 				}
 				finalArgs = append(finalArgs, args[i], args[i+1])
+			}
+			if currentLink {
+				if content, ok := customContext["content_item"].(*types.ContentItemResult); ok && content != nil && len(content.Categories) > 0 {
+					for i := 0; i+1 < len(finalArgs); i += 2 {
+						if finalArgs[i] == "category" {
+							finalArgs[i+1] = content.Categories[0].SlugForLanguage(langId)
+						}
+					}
+				}
 			}
 			return GetLink(route, config, hostName, langId, changeLangLink, finalArgs...)
 		},

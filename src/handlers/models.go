@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -37,12 +36,12 @@ var Models = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 	sortBy := helpers.FirstNotEmpty(chi.URLParam(r, "sort"), r.URL.Query().Get(config.Params.SortBy), "title")
 	query := r.URL.Query().Get(config.Params.SearchQuery)
 	amount := config.General.ModelsPerPage
-	ip := r.Context().Value(types.ContextKeyIp).(string)
-	groupId := internal.DetectCountryGroup(net.ParseIP(ip)).Id
+	groupId := internal.RequestCountryGroup(r).Id
 	customContext := generateCustomContext(w, r, "models")
+	minContent := internal.ModelsMinContent(config)
 	cacheKey := "models:" + helpers.Md5Hash(
-		fmt.Sprintf("%s:%s:%d:%s:%s:%d:%d",
-			hostName, langId, page, sortBy, query, amount, groupId),
+		fmt.Sprintf("%s:%s:%d:%s:%s:%d:%d:%d",
+			hostName, langId, page, sortBy, query, amount, groupId, minContent),
 	)
 	var cacheTtl types.Duration
 	if config.CacheTimeouts.Models != nil {

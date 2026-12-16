@@ -70,8 +70,16 @@ var Channel = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 	// Редирект на канонический URL, если миньон разрезолвил алиас в canonical slug через old_slugs
 	if channelSlug != "" {
 		chResult, _, chErr := api.ChannelInfo(config, langId, channelId, channelSlug)
+		if chErr != nil && strings.Contains(chErr.Error(), "not found") {
+			Output404(w, r, "channel not found")
+			return
+		}
 		if chErr == nil && chResult != nil && chResult.Slug != "" && chResult.Slug != channelSlug {
-			link := site.GetLink("channel", config, hostName, langId, false, "slug", chResult.Slug, "id", chResult.Id, "page", page)
+			linkArgs := []any{"slug", chResult.Slug, "id", chResult.Id}
+			if page > 1 {
+				linkArgs = append(linkArgs, "page", page)
+			}
+			link := site.GetLink("channel", config, hostName, langId, false, linkArgs...)
 			parsedLink, parseErr := url.Parse(link)
 			if parseErr == nil {
 				q := parsedLink.Query()
@@ -92,7 +100,7 @@ var Channel = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 	durationGte, _ := strconv.ParseInt(r.URL.Query().Get(config.Params.DurationGte), 10, 64)
 	durationLt, _ := strconv.ParseInt(r.URL.Query().Get(config.Params.DurationLt), 10, 64)
 	ip := r.Context().Value(types.ContextKeyIp).(string)
-	groupId := internal.DetectCountryGroup(net.ParseIP(ip)).Id
+	groupId := internal.RequestCountryGroup(r).Id
 	customContext := generateCustomContext(w, r, "channel")
 	amount := config.General.ChannelResultsPerPage
 	if amount == 0 {
@@ -116,6 +124,10 @@ var Channel = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			cacheTtl = internal.Config.CacheTimeouts.ChannelPagination
 		}
 	}
+	// Total канала без доп. фильтров — сайтовый счётчик для noindex; с фильтрами неизвестен.
+	unfiltered := modelId == 0 && modelSlug == "" && categoryId == 0 && categorySlug == "" &&
+		durationGte == 0 && durationLt == 0
+	var channelTotal *int64
 	parsed, err := site.ParseTemplate("channel", path, config, customContext, nocache, cacheKey, time.Duration(cacheTtl),
 		func() (pongo2.Context, error) {
 			ctx := pongo2.Context{}
@@ -167,6 +179,10 @@ var Channel = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if len(results.Items) == 0 && page > 1 {
 				return ctx, fmt.Errorf("gone")
 			}
+			if unfiltered {
+				total := results.Total
+				channelTotal = &total
+			}
 			ctx["channel"] = channelInfo
 			ctx["content"] = results
 			ctx["total"] = results.Total
@@ -178,7 +194,7 @@ var Channel = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		}, w, r)
 	if err != nil {
 		if strings.Contains(err.Error(), "gone") || (page > 1 && strings.Contains(err.Error(), "not found")) {
-			RedirectToPage1(w, r, "channel", "slug", channelSlug, "id", channelId)
+			Output404(w, r, "page not found")
 			return
 		}
 		if strings.Contains(err.Error(), "not found") {
@@ -202,6 +218,9 @@ var Channel = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 	}
 	if middlewares.HeadersSent(w) {
 		return
+	}
+	if belowMinContent(internal.ChannelsMinContent(config), channelTotal) {
+		setModelNoindexHeader(w)
 	}
 	render.HTML(w, r, string(parsed))
 })

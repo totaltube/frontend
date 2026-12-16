@@ -248,7 +248,7 @@ func generateCustomContext(_ http.ResponseWriter, r *http.Request, templateName 
 	nocache, _ := strconv.ParseBool(r.URL.Query().Get(config.Params.Nocache))
 	var globals sync.Map
 	ip := r.Context().Value(types.ContextKeyIp).(string)
-	var countryGroup = internal.DetectCountryGroup(net.ParseIP(ip))
+	var countryGroup = internal.RequestCountryGroup(r)
 	groupId := countryGroup.Id
 	customContext := pongo2.Context{
 		"page_template":   templateName,
@@ -349,28 +349,11 @@ func generateCustomContext(_ http.ResponseWriter, r *http.Request, templateName 
 	return customContext
 }
 
-func RedirectToPage1(w http.ResponseWriter, r *http.Request, routeName string, linkArgs ...any) {
-	config := r.Context().Value(types.ContextKeyConfig).(*types.Config)
-	hostName := r.Context().Value(types.ContextKeyHostName).(string)
-	langId := r.Context().Value(types.ContextKeyLang).(string)
-	link := site.GetLink(routeName, config, hostName, langId, false, linkArgs...)
-	// Parse the generated link and append original query params (except page)
-	parsed, err := url.Parse(link)
-	if err == nil {
-		q := parsed.Query()
-		for key, vals := range r.URL.Query() {
-			if key == config.Params.Page {
-				continue
-			}
-			q.Set(key, vals[0])
-		}
-		parsed.RawQuery = q.Encode()
-		link = parsed.String()
-	}
-	http.Redirect(w, r, link, http.StatusMovedPermanently)
+func Output404(w http.ResponseWriter, r *http.Request, errMessage string) {
+	outputNotFound(w, r, errMessage, http.StatusNotFound)
 }
 
-func Output404(w http.ResponseWriter, r *http.Request, errMessage string) {
+func outputNotFound(w http.ResponseWriter, r *http.Request, errMessage string, status int) {
 	path := r.Context().Value(types.ContextKeyPath).(string)
 	config := r.Context().Value(types.ContextKeyConfig).(*types.Config)
 	nocache, _ := strconv.ParseBool(r.URL.Query().Get(config.Params.Nocache))
@@ -378,9 +361,9 @@ func Output404(w http.ResponseWriter, r *http.Request, errMessage string) {
 	langId := r.Context().Value(types.ContextKeyLang).(string)
 	ip := r.Context().Value(types.ContextKeyIp).(string)
 	if config.Hostname != hostName {
-		log.Printf("404 %s (config hostname: %s) %s ip=%s %s referer=%s: %s", hostName, config.Hostname, langId, ip, r.RequestURI, r.Referer(), errMessage)
+		log.Printf("%d %s (config hostname: %s) %s ip=%s %s referer=%s: %s", status, hostName, config.Hostname, langId, ip, r.RequestURI, r.Referer(), errMessage)
 	} else {
-		log.Printf("404 %s %s ip=%s %s referer=%s: %s", hostName, langId, ip, r.RequestURI, r.Referer(), errMessage)
+		log.Printf("%d %s %s ip=%s %s referer=%s: %s", status, hostName, langId, ip, r.RequestURI, r.Referer(), errMessage)
 	}
 	safeRequest := sanitize404Request(r)
 	customContext := generateCustomContext(w, safeRequest, "404")
@@ -411,12 +394,15 @@ func Output404(w http.ResponseWriter, r *http.Request, errMessage string) {
 	if err != nil {
 		panic(err)
 	}
-	render.Status(r, 404)
+	render.Status(r, status)
 	render.HTML(w, r, string(parsed))
 }
 
 func sanitize404Request(r *http.Request) *http.Request {
 	ctx := context.WithValue(r.Context(), types.ContextKeyIp, "127.0.0.1")
+	// Своя память группы: иначе копия с 127.0.0.1 заняла бы память настоящего запроса,
+	// и его группа считалась бы заново при каждом вызове.
+	ctx = internal.WithCountryGroupMemo(ctx)
 	safeRequest := r.Clone(ctx)
 	if r.URL != nil {
 		safeURL := *r.URL

@@ -54,6 +54,7 @@ func handleRotation(rotationParams rotationParams, useTrade bool, config *types.
 	ip := r.Context().Value(types.ContextKeyIp).(string)
 	if rotationParams.Type != types.CountTypeNone {
 		if info, ok := buildCountInfoFromRotation(rotationParams, config, hostName, ip, r.Header.Get("User-Agent")); ok {
+			info.groupId = internal.RequestCountryGroup(r).Id
 			enqueueCount(info)
 		}
 	}

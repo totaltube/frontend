@@ -19,6 +19,8 @@ const (
 type CategoryResult struct {
 	Id                 int32              `json:"id"`
 	Slug               string             `json:"slug"`
+	BaseSlug           string             `json:"base_slug,omitempty"`
+	LanguageSlugs      map[string]string  `json:"language_slugs,omitempty"`
 	Title              string             `json:"title"`
 	TitleTranslated    bool               `json:"title_translated,omitempty"`
 	OriginalTitle      string             `json:"original_title"`
@@ -39,6 +41,7 @@ type CategoryResult struct {
 	BestThumb          *int16             `json:"best_thumb,omitempty"`
 	RotationStatus     *CtrsStatus        `json:"rotation_status,omitempty"`
 	Total              int32              `json:"total"`
+	SiteTotal          *int64             `json:"site_total,omitempty"` // только известный сайтовый счётчик
 	Ctr                *float32           `json:"ctr,omitempty"`
 	Views              int32              `json:"views"`
 	CustomData         CustomData         `json:"custom_data"`

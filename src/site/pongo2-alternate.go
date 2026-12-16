@@ -100,6 +100,30 @@ func getAlternate(ctx pongo2.Context, langId string, page int64, includePaginati
 		route = paginationRoute(route, config)
 	}
 	alternateQuery := url.Values(http.Header(ctx["canonical_query"].(url.Values)).Clone())
+	if category, ok := ctx["category"].(*types.CategoryResult); ok && category != nil {
+		slug := category.SlugForLanguage(langId)
+		route = strings.ReplaceAll(route, "{slug}", slug)
+		if alternateQuery.Has(config.Params.CategorySlug) {
+			alternateQuery.Set(config.Params.CategorySlug, slug)
+		}
+	}
+	if model, ok := ctx["model"].(*types.ModelResult); ok && model != nil {
+		slug := model.SlugForLanguage(langId)
+		route = strings.ReplaceAll(route, "{slug}", slug)
+		if alternateQuery.Has(config.Params.ModelSlug) {
+			alternateQuery.Set(config.Params.ModelSlug, slug)
+		}
+	}
+	if channel, ok := ctx["channel"].(*types.ChannelResult); ok && channel != nil {
+		slug := channel.SlugForLanguage(langId)
+		route = strings.ReplaceAll(route, "{slug}", slug)
+		if alternateQuery.Has(config.Params.ChannelSlug) {
+			alternateQuery.Set(config.Params.ChannelSlug, slug)
+		}
+	}
+	if content, ok := ctx["content_item"].(*types.ContentItemResult); ok && content != nil && len(content.Categories) > 0 {
+		route = strings.ReplaceAll(route, "{category}", content.Categories[0].SlugForLanguage(langId))
+	}
 	if includePagination {
 		if strings.Contains(route, "{page}") {
 			route = strings.ReplaceAll(route, "{page}", strconv.FormatInt(page, 10))

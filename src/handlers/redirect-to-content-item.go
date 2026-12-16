@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"errors"
 	"log"
 	"net/http"
 	"strconv"
@@ -45,6 +46,10 @@ var RedirectToContentItem = http.HandlerFunc(func(w http.ResponseWriter, r *http
 	}
 	results, err := contentItem(config, langId, slug, id, true, 0, 0, relatedParams)
 	if err != nil {
+		if errors.Is(err, api.ErrContentGone) {
+			outputNotFound(w, r, err.Error(), http.StatusGone)
+			return
+		}
 		if strings.Contains(err.Error(), "not found") || strings.Contains(err.Error(), "no rows") {
 			Output404(w, r, "content item not found")
 			return

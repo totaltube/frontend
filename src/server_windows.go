@@ -43,6 +43,7 @@ func server(_ overseer.State) {
 	helpers.InitMinifier()
 	log.Println("Initializing country groups...")
 	initCountryGroups()
+	go refreshCountryGroups()
 	log.Println("Initializing GeoIP...")
 	geoip.InitGeoIP(internal.Config.Database.Path, internal.Config.General.GeoipUrl)
 	log.Println("Initializing router...")

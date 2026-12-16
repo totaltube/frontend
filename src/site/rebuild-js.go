@@ -48,7 +48,7 @@ func RebuildJS(path string, config *types.Config) error {
 		Outdir:            outDir,
 		Define:            map[string]string{"CONFIG": string(configJson), "process.env.NODE_ENV": "production"},
 		Bundle:            true,
-		Write:             true,
+		Write:             false,
 		LogLevel:          api.LogLevelInfo,
 		Target:            api.ES2019,
 		Platform:          api.PlatformBrowser,
@@ -75,7 +75,22 @@ func RebuildJS(path string, config *types.Config) error {
 		}
 	}
 	for _, m := range result.Warnings {
-		log.Println("Warning in", m.Location.File, m.Location.Line, ":", m.Text)
+		if m.Location != nil {
+			log.Println("Warning in", m.Location.File, m.Location.Line, ":", m.Text)
+		} else {
+			log.Println("Warning:", m.Text)
+		}
+	}
+	if len(result.Errors) > 0 {
+		return fmt.Errorf("javascript build failed with %d error(s), keeping previous bundle", len(result.Errors))
+	}
+	for _, f := range result.OutputFiles {
+		if err := os.MkdirAll(filepath.Dir(f.Path), 0755); err != nil {
+			return fmt.Errorf("can't create directory for %s: %s", f.Path, err.Error())
+		}
+		if err := writeFileAtomic(f.Path, f.Contents, 0644); err != nil {
+			return fmt.Errorf("can't write javascript bundle %s: %s", f.Path, err.Error())
+		}
 	}
 	return nil
 }

@@ -397,9 +397,9 @@ func TestGateProofConsumesSearchAndGlobal(t *testing.T) {
 	ch := createChallenge(cfg, 8, "example.com", "/search/test", "q=1", "sess", time.Now())
 	proof := createProof(cfg, ch.Payload, time.Now())
 
-	// Global slot held: a proof request must fail on the global throttle
-	// (normal priority, zero backlog => immediate 429), proving the proof path
-	// goes through the global limiter.
+	// Global slot held: a normal-priority proof request must wait for capacity
+	// even with a zero configured backlog, proving the proof path goes through
+	// the global limiter without rejecting an ordinary user.
 	global := middlewares.ThrottleWithPriority(1, 0, 0, time.Second, time.Second, 5, 5, 5,
 		func(*http.Request) middlewares.Priority { return middlewares.PriorityNormal })
 	blocker := &spyHandler{block: make(chan struct{})}
@@ -414,12 +414,29 @@ func TestGateProofConsumesSearchAndGlobal(t *testing.T) {
 	req := testRequest("GET", "http://example.com/search/test?q=1&_sp="+proof, "8.8.8.8")
 	req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: "sess"})
 	rec := httptest.NewRecorder()
-	gate.Wrap(inner).ServeHTTP(rec, req)
-	if rec.Code != http.StatusTooManyRequests {
-		t.Fatalf("proof request must be throttled by the global limiter while busy, got %d", rec.Code)
+	proofDone := make(chan struct{})
+	go func() {
+		defer close(proofDone)
+		gate.Wrap(inner).ServeHTTP(rec, req)
+	}()
+	waitFor(func() bool { return middlewares.ThrottleStatsSnapshot().PendingNormal == 1 })
+	select {
+	case <-proofDone:
+		close(blocker.block)
+		<-done
+		t.Fatalf("normal proof request completed before global capacity was released, got %d", rec.Code)
+	default:
 	}
 	close(blocker.block)
 	<-done
+	select {
+	case <-proofDone:
+	case <-time.After(time.Second):
+		t.Fatal("normal proof request did not continue after global capacity was released")
+	}
+	if inner.count() != 1 {
+		t.Fatalf("normal proof request must reach the handler after waiting, called=%d", inner.count())
+	}
 
 	// Now hold the SEARCH slot: the next proof request must be rejected by the
 	// search pool before even reaching the global limiter (fixed order

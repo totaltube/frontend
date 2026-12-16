@@ -100,8 +100,16 @@ var Category = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 	// Редирект на канонический URL, если миньон разрезолвил алиас в canonical slug через old_slugs
 	if categorySlug != "" {
 		ciResult, _, ciErr := api.CategoryInfo(config, langId, categoryId, categorySlug)
+		if ciErr != nil && strings.Contains(ciErr.Error(), "not found") {
+			Output404(w, r, ciErr.Error())
+			return
+		}
 		if ciErr == nil && ciResult != nil && ciResult.Slug != "" && ciResult.Slug != categorySlug {
-			link := site.GetLink("category", config, hostName, langId, false, "slug", ciResult.Slug, "id", ciResult.Id, "page", page)
+			linkArgs := []any{"slug", ciResult.Slug, "id", ciResult.Id}
+			if page > 1 {
+				linkArgs = append(linkArgs, "page", page)
+			}
+			link := site.GetLink("category", config, hostName, langId, false, linkArgs...)
 			parsedLink, parseErr := url.Parse(link)
 			if parseErr == nil {
 				q := parsedLink.Query()
@@ -141,7 +149,7 @@ var Category = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 	durationTo, _ := strconv.ParseInt(r.URL.Query().Get(config.Params.DurationLt), 10, 64)
 	customContext := generateCustomContext(w, r, "category")
 	ip := net.ParseIP(r.Context().Value(types.ContextKeyIp).(string))
-	groupId := internal.DetectCountryGroup(ip).Id
+	groupId := internal.RequestCountryGroup(r).Id
 	amount := config.General.CategoryResultsPerPage
 	cacheKey := "category:" + helpers.Md5Hash(
 		fmt.Sprintf("%s:%s:%d:%s:%d:%s:%s:%s:%d:%d:%s:%d:%d:%d:%d",
@@ -163,6 +171,7 @@ var Category = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			cacheTtl = internal.Config.CacheTimeouts.CategoryPagination
 		}
 	}
+	var categoryTotal *int64 // сайтовый total категории без доп. фильтров; nil — неизвестен
 	pageTtl := 0 * time.Second
 	randomizeRatio := config.General.RandomizeRatio
 	if randomizeRatio < 0 {
@@ -221,8 +230,8 @@ var Category = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			} else {
 				ctx["count"] = true
 				var response []byte
-				response, err = db.GetCachedTimeout(cacheKey+":data", time.Duration(cacheTtl), time.Duration(cacheTtl), func() ([]byte, error) {
-					return api.CategoryRaw(config, langId, categoryId, categorySlug, page, groupId, []string{})
+				response, err = db.GetCachedTimeout(cacheKey+":data"+excludeCacheSuffix(internal.ContentExcludeFor(config, internal.ExcludeCategory)), time.Duration(cacheTtl), time.Duration(cacheTtl), func() ([]byte, error) {
+					return api.CategoryRaw(config, langId, categoryId, categorySlug, page, groupId, []string{}, internal.ContentExcludeFor(config, internal.ExcludeCategory))
 				}, nocache)
 				if err != nil {
 					return ctx, err
@@ -234,6 +243,15 @@ var Category = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			}
 			if len(results.Items) == 0 && page > 1 {
 				return ctx, fmt.Errorf("gone")
+			}
+			if !filtered {
+				if internal.ContentExcludeFor(config, internal.ExcludeCategory) == nil {
+					total := results.Total
+					categoryTotal = &total
+				} else {
+					// total листинга урезан исключениями — для порога берём только известный сайтовый счётчик
+					categoryTotal = categoryInfo.SiteTotal
+				}
 			}
 			if page == 1 && randomizeRatio > 0 {
 				helpers.RandomizeItems(results.Items, randomizeRatio)
@@ -249,7 +267,7 @@ var Category = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		}, w, r)
 	if err != nil {
 		if strings.Contains(err.Error(), "gone") || (page > 1 && strings.Contains(err.Error(), "not found")) {
-			RedirectToPage1(w, r, "category", "slug", categorySlug, "id", categoryId)
+			Output404(w, r, "page not found")
 			return
 		}
 		if strings.Contains(err.Error(), "not found") {
@@ -276,8 +294,16 @@ var Category = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 	if middlewares.HeadersSent(w) {
 		return
 	}
+	if belowMinContent(internal.CategoriesMinContent(config), categoryTotal) {
+		setModelNoindexHeader(w)
+	}
 	render.HTML(w, r, string(parsed))
 })
+
+// belowMinContent: известный total ниже включённого порога. Неизвестный total индексируется.
+func belowMinContent(minContent int, total *int64) bool {
+	return minContent > 0 && total != nil && *total < int64(minContent)
+}
 
 func getCategoryFunc(config *types.Config, langId string) func(args ...any) *types.CategoryResult {
 	return func(args ...any) *types.CategoryResult {
@@ -320,6 +346,7 @@ func getCategoryTopFunc(config *types.Config, langId string, groupId int64) func
 		var categoryId int64
 		var categorySlug string
 		var page int64 = 1
+		exclude := internal.ContentExcludeFor(config, internal.ExcludeCategory)
 		curName := ""
 		for k := range args {
 			if parsingName {
@@ -340,13 +367,15 @@ func getCategoryTopFunc(config *types.Config, langId string, groupId int64) func
 				categorySlug = val
 			case "group_id":
 				groupId, _ = strconv.ParseInt(val, 10, 32)
+			case "exclude", "exclude_categories", "exclude_tags", "exclude_custom":
+				exclude = applyExcludeArg(exclude, curName, val)
 			}
 		}
 		if categoryId == 0 && categorySlug == "" {
 			log.Println("error getting top category content - need to set category_id or category_slug param")
 			return nil
 		}
-		if results, err := api.Category(config, langId, categoryId, categorySlug, page, groupId, []string{}); err != nil {
+		if results, err := api.Category(config, langId, categoryId, categorySlug, page, groupId, []string{}, exclude); err != nil {
 			log.Println("error getting category top content: ", err)
 			return nil
 		} else {

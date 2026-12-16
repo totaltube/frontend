@@ -277,6 +277,7 @@ func startChild(socket bool) {
 		initCountryGroups()
 	}()
 	initWg.Wait()
+	go refreshCountryGroups()
 
 	log.Println("Initializing pongo templates...")
 	site.InitPongo2()

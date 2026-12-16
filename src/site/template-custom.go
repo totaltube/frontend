@@ -238,7 +238,7 @@ func ParseCustomTemplate(name, path string, config *types.Config,
 	}
 
 	if cacheTtl > 0 {
-		if parsed, err = db.GetCachedTimeout(cacheKey, cacheTtl, time.Duration(math.Max(float64(time.Second*5), float64(cacheTtl/2))), recreate, nocache); err != nil {
+		if parsed, err = db.GetCachedTimeout(HTMLCacheKey(cacheKey, config), cacheTtl, time.Duration(math.Max(float64(time.Second*5), float64(cacheTtl/2))), recreate, nocache); err != nil {
 			return
 		}
 		c := generateContext(name, path, customContext)
